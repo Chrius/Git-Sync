@@ -129,13 +129,25 @@ internal static class RepoStore
         return repo.Id;
     }
 
-    internal static void Delete(long id)
+    internal static void Delete(long id) => Delete([id]);
+
+    /// <summary>Several repos at once (Bulk Delete), in one transaction: all of them go, or none.</summary>
+    internal static void Delete(IReadOnlyCollection<long> ids)
     {
         using SqliteConnection connection = Database.Open();
+        using SqliteTransaction transaction = connection.BeginTransaction();
         using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "DELETE FROM Repos WHERE Id = $id";
-        command.Parameters.AddWithValue("$id", id);
-        command.ExecuteNonQuery();
+        SqliteParameter parameter = command.Parameters.Add("$id", SqliteType.Integer);
+
+        foreach (long id in ids)
+        {
+            parameter.Value = id;
+            command.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
     }
 
     /// <summary>A successful check: the new Latest (null when the repo has nothing at all) and no error.</summary>

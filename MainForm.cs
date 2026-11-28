@@ -1133,7 +1133,7 @@ internal sealed class MainForm : Form
         }
 
         DialogResult answer = DarkMessageBox.Show(this,
-            $"Remove \"{repo.Name}\" from the list?\n\nFiles already downloaded stay in\n{DownloadPaths.RepoFolder(repo, _filters)}",
+            $"Remove \"{repo.Name}\" from the list?",
             "Git-Sync", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
 
             // "No" by default: a delete is never confirmed by an Enter pressed by mistake.
@@ -1144,9 +1144,90 @@ internal sealed class MainForm : Form
             return;
         }
 
-        RepoStore.Delete(repo.Id);
+        // Read again: the files recorded may be newer than the row's copy.
+        Repo current = RepoStore.Get(repo.Id) ?? repo;
+
+        if (RepoDeletion.Run(this, [current], _filters, "Git-Sync", () => RepoStore.Delete(current.Id)) is not { } files)
+        {
+            return;
+        }
+
+        ReloadAll(keepScroll: true);
+        SetStatus($"{repo.Name} deleted" + FilesNote(files, 1), Theme.DimText);
+    }
+
+    /// <summary>
+    /// "Bulk Delete" on the right-click menu: the repos the main window lists
+    /// (its folder, its search), to tick and delete in one go.
+    /// </summary>
+    private void BulkDeleteRepos(Repo clicked)
+    {
+        FilterFolder? folder = FilterTree.FolderOf(_tree.SelectedNode);
+        List<Repo> listed = RepoSorting.Sort(RepoSearch.Filter(VisibleRepos(_repos), _appliedSearch), _order);
+
+        if (listed.Count == 0)
+        {
+            return;
+        }
+
+        string where = InFolder(folder) + (_appliedSearch.Length > 0 ? $", matching \"{_appliedSearch}\"" : string.Empty);
+
+        using (var window = new BulkDeleteForm(listed, clicked.Id, where, DeleteChosen))
+        {
+            if (window.ShowDialog(this) != DialogResult.OK)
+            {
+                return;
+            }
+        }
+
         ReloadAll(keepScroll: true);
     }
+
+    /// <summary>
+    /// Delete in the Bulk Delete window: confirmed, then the files question,
+    /// asked over that window so backing out of either leaves it as it was.
+    /// </summary>
+    private bool DeleteChosen(IWin32Window owner, List<Repo> chosen)
+    {
+        if (chosen.FirstOrDefault(r => _downloads.ContainsKey(r.Id)) is { } busy)
+        {
+            DarkMessageBox.Show(owner, $"\"{busy.Name}\" is downloading. Wait for the download to finish before deleting it.",
+                "Bulk Delete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+
+        string what = chosen.Count == 1 ? $"\"{chosen[0].Name}\"" : $"these {chosen.Count} repositories";
+
+        DialogResult answer = DarkMessageBox.Show(owner, $"Remove {what} from the list?",
+            "Bulk Delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+
+            // "No" by default: a delete is never confirmed by an Enter pressed by mistake.
+            MessageBoxDefaultButton.Button2);
+
+        if (answer != DialogResult.Yes)
+        {
+            return false;
+        }
+
+        List<Repo> current = [.. chosen.Select(r => RepoStore.Get(r.Id) ?? r)];
+
+        if (RepoDeletion.Run(owner, current, _filters, "Bulk Delete", () => RepoStore.Delete([.. current.Select(r => r.Id)])) is not { } files)
+        {
+            return false;
+        }
+
+        SetStatus((current.Count == 1 ? $"{current[0].Name} deleted" : $"{current.Count} repositories deleted") + FilesNote(files, current.Count),
+            Theme.DimText);
+        return true;
+    }
+
+    private static string FilesNote(FilesChoice files, int count) => files switch
+    {
+        FilesChoice.Deleted => count == 1 ? "; its downloaded files went to the Recycle Bin."
+                                          : "; their downloaded files went to the Recycle Bin.",
+        FilesChoice.Kept => count == 1 ? "; its folder was kept." : "; their folders were kept.",
+        _ => "."
+    };
 
     /// <summary>
     /// Opens the repo's folder, empty or not. With no folder yet, offers to
@@ -1226,6 +1307,7 @@ internal sealed class MainForm : Form
         var menu = new VersionMenu(repo, site,
             edit: () => EditRepo(repo),
             delete: () => DeleteRepo(repo),
+            bulkDelete: () => BulkDeleteRepos(repo),
             openFolder: () => OpenFolder(repo),
             openPage: () => OpenPage(repo),
             bulkDownload: !repo.KeepPrevious || _downloads.ContainsKey(repo.Id)

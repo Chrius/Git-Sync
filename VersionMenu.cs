@@ -4,7 +4,8 @@ using System.Windows.Forms;
 namespace GitSync;
 
 /// <summary>
-/// Right-click menu of a row: the four actions, then "Bulk Download",
+/// Right-click menu of a row: Edit, Delete, Bulk Delete, Open Folder and
+/// Open Releases Page, then "Bulk Download",
 /// "Redownload" and a "Versions" submenu with every version on the site.
 ///
 /// The versions used to fill this menu itself as they arrived, and a long
@@ -34,7 +35,8 @@ internal sealed class VersionMenu : ContextMenuStrip
     /// <param name="bulkDownload">Null greys the item out: the repo does not keep previous versions, or a download of it is running.</param>
     /// <param name="redownload">Null greys the item out: nothing downloaded yet, or a download of this repo is running.</param>
     internal VersionMenu(
-        Repo repo, Site site, Action edit, Action delete, Action openFolder, Action openPage, Action? bulkDownload, Action? redownload)
+        Repo repo, Site site, Action edit, Action delete, Action bulkDelete, Action openFolder, Action openPage,
+        Action? bulkDownload, Action? redownload)
     {
         _repo = repo;
         _site = site;
@@ -47,6 +49,7 @@ internal sealed class VersionMenu : ContextMenuStrip
 
         Items.Add(new ToolStripMenuItem("Edit…", null, (_, _) => edit()));
         Items.Add(new ToolStripMenuItem("Delete", null, (_, _) => delete()));
+        Items.Add(new ToolStripMenuItem("Bulk Delete", null, (_, _) => bulkDelete()));
         Items.Add(new ToolStripMenuItem("Open Folder", null, (_, _) => openFolder()));
         Items.Add(new ToolStripMenuItem("Open Releases Page", null, (_, _) => openPage()));
         Items.Add(new ToolStripSeparator());

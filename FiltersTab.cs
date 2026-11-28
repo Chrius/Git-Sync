@@ -26,8 +26,12 @@ internal sealed class FiltersTab : UserControl
 
     private List<FilterFolder> _filters = [];
 
-    internal FiltersTab()
+    /// <summary>Whether the main window is downloading: repos are not deleted from under a download.</summary>
+    private readonly Func<bool> _downloadsRunning;
+
+    internal FiltersTab(Func<bool> downloadsRunning)
     {
+        _downloadsRunning = downloadsRunning;
         Dock = DockStyle.Fill;
 
         _tree = new FilterTree { Dock = DockStyle.Fill, AllowDrop = true, BackColor = Theme.Field };
@@ -272,17 +276,17 @@ internal sealed class FiltersTab : UserControl
 
         HashSet<long> subtree = FilterStore.SubtreeIds(folder.Id, _filters);
         int repos = FilterStore.CountRepos(subtree);
+        int subfolders = subtree.Count - 1;
 
-        if (repos > 0)
+        // A download whose repo is gone has nowhere to record its files.
+        if (repos > 0 && _downloadsRunning())
         {
-            Warn($"{(repos == 1 ? "1 repository uses" : $"{repos} repositories use")} \"{folder.Name}\" or one of its subfolders.\n\n"
-                 + "Move them to another folder first (Edit, on the main window).");
+            Warn("Downloads are running. Wait for them to finish before deleting a folder with repositories in it.");
             return;
         }
 
-        int subfolders = subtree.Count - 1;
-        string question = subfolders == 0
-            ? $"Delete the folder \"{folder.Name}\"?"
+        string question = repos > 0 ? DeleteWithReposQuestion(folder.Name, repos, subfolders)
+            : subfolders == 0 ? $"Delete the folder \"{folder.Name}\"?"
             : $"Delete the folder \"{folder.Name}\" and its {(subfolders == 1 ? "subfolder" : $"{subfolders} subfolders")}?";
 
         DialogResult answer = DarkMessageBox.Show(this, question, "Settings",
@@ -296,8 +300,40 @@ internal sealed class FiltersTab : UserControl
             return;
         }
 
-        FilterStore.Delete(folder.Id);
+        if (repos > 0)
+        {
+            // Read now, while their folders still have a path in the tree.
+            List<Repo> inside = [.. RepoStore.List().Where(r => r.FilterId is { } id && subtree.Contains(id))];
+
+            if (RepoDeletion.Run(this, inside, _filters, "Settings", () => FilterStore.Delete(folder.Id)) is null)
+            {
+                return;
+            }
+        }
+        else
+        {
+            FilterStore.Delete(folder.Id);
+        }
+
         Reload(folder.ParentId);
+    }
+
+    /// <summary>
+    /// Repos inside used to block the delete, with a request to move them
+    /// first. Now they go with the folder, once the user has been told so.
+    /// </summary>
+    private static string DeleteWithReposQuestion(string name, int repos, int subfolders)
+    {
+        string what = repos == 1 ? "1 repository" : $"{repos} repositories";
+        string inside = subfolders > 0 ? " it or its subfolders" : string.Empty;
+        string along = subfolders == 0 ? string.Empty
+            : subfolders == 1 ? ", its subfolder"
+            : $", its {subfolders} subfolders";
+
+        return $"\"{name}\" has {what} inside{inside}.\n\n"
+             + $"If you delete it, {(repos == 1 ? "that repository is" : repos == 2 ? "both repositories are" : $"all {repos} repositories are")} deleted as well: "
+             + "removed from the list, with their settings and versions.\n\n"
+             + $"Delete \"{name}\"{along} and {(repos == 1 ? "that repository" : $"those {repos} repositories")}?";
     }
 
     private void Shift(int direction)

@@ -141,14 +141,40 @@ internal static class FilterStore
         }
     }
 
-    /// <summary>Deletes the folder and its subfolders (cascade). The caller checks for repos first.</summary>
-    internal static void Delete(long id)
+    /// <summary>
+    /// Deletes the folder, its subfolders (cascade) and every repo filed in
+    /// any of them, with their kept versions (cascade). The caller asks first.
+    /// One transaction, repos first: Repos.FilterId has no cascade, so a
+    /// folder still holding a repo cannot go, and a failure halfway leaves
+    /// everything as it was. Downloaded files are not touched.
+    /// </summary>
+    /// <returns>How many repos were deleted.</returns>
+    internal static int Delete(long id)
     {
+        // The ids come from the database itself (long), so joining them is safe.
+        string list = string.Join(",", SubtreeIds(id, List()).Select(i => i.ToString(CultureInfo.InvariantCulture)));
+
         using SqliteConnection connection = Database.Open();
-        using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "DELETE FROM Filters WHERE Id = $id";
-        command.Parameters.AddWithValue("$id", id);
-        command.ExecuteNonQuery();
+        using SqliteTransaction transaction = connection.BeginTransaction();
+        int repos;
+
+        using (SqliteCommand command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = $"DELETE FROM Repos WHERE FilterId IN ({list})";
+            repos = command.ExecuteNonQuery();
+        }
+
+        using (SqliteCommand command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = "DELETE FROM Filters WHERE Id = $id";
+            command.Parameters.AddWithValue("$id", id);
+            command.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+        return repos;
     }
 
     /// <summary>How many repos sit in any of these folders.</summary>

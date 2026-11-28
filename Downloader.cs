@@ -351,7 +351,7 @@ internal static class Downloader
     /// Deletes only ever happen inside the download folder, or inside the
     /// repo's own folder (a "Custom folder" may be elsewhere).
     /// </summary>
-    private static bool MayDelete(string full, string? ownFolder) =>
+    internal static bool MayDelete(string full, string? ownFolder) =>
         DownloadPaths.IsInsideDownloads(full)
         || (ownFolder is not null && DownloadRoot.IsInside(Path.GetFullPath(full), DownloadPaths.FullFolder(ownFolder)));
 

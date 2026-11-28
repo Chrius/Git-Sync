@@ -46,6 +46,7 @@ internal static class Tests
         TestVersionHistory();
         TestDownloadSequence();
         TestBulkDownload();
+        TestRepoRemoval();
         TestDownloadQueue();
         TestFileCheck();
         TestDownloadRoot();
@@ -2270,6 +2271,154 @@ internal static class Tests
         RepoStore.Delete(id);
         RepoStore.Delete(nightlyId);
         PreferenceStore.SetMoveOldVersions(false);
+    }
+
+
+    /// <summary>
+    /// Deleting repositories with their downloaded files (Delete, Bulk Delete,
+    /// a folder of the tree): only Git-Sync's own files go, a folder with
+    /// anything else in it stays, and a folder of the tree takes its repositories along.
+    /// </summary>
+    private static void TestRepoRemoval()
+    {
+        Section("Deleting repositories and their downloaded files");
+
+        Site github = SiteStore.List().First(s => s.Host == "github.com");
+        long top = FilterStore.Add(null, "Removal");
+        long pc = FilterStore.Add(top, "PC");
+        long lonely = FilterStore.Add(null, "Lonely");
+        List<FilterFolder> filters = FilterStore.List();
+        var release = new VersionRef("v2", null, VersionKind.Release);
+
+        Repo Make(string name, string folder, long filter, params string[] files)
+        {
+            var repo = new Repo
+            {
+                Name = name, SiteId = github.Id, Path = $"removal/{name.ToLowerInvariant()}", Folder = folder,
+                FilterId = filter, KeepPrevious = true
+            };
+            RepoStore.Save(repo);
+            string place = DownloadPaths.RepoFolder(repo, filters);
+            List<string> saved = [.. files.Select(f => DownloadPaths.ToRelative(Touch(Path.Combine(place, f))))];
+
+            if (saved.Count > 0)
+            {
+                RepoStore.SetCurrent(repo.Id, release, saved);
+            }
+
+            return RepoStore.Get(repo.Id)!;
+        }
+
+        string FolderOf(Repo repo) => DownloadPaths.FullFolder(DownloadPaths.RepoFolder(repo, filters));
+
+        // A stand-in for the Recycle Bin, a folder of the tests' own: the real
+        // one would collect files from every run. A file it cannot move is
+        // returned as still there, as the real one does.
+        string bin = Path.Combine(AppPaths.BaseDir, "TestRecycleBin");
+        var recycled = new List<string>();
+
+        List<(string Path, string Reason)> Recycle(IReadOnlyList<string> paths)
+        {
+            var failed = new List<(string Path, string Reason)>();
+            Directory.CreateDirectory(bin);
+
+            foreach (string path in paths)
+            {
+                try
+                {
+                    File.Move(path, OldFolder.FreeName(Path.Combine(bin, Path.GetFileName(path)), isFolder: false));
+                    recycled.Add(Path.GetFileName(path));
+                }
+                catch (IOException error)
+                {
+                    failed.Add((path, error.Message));
+                }
+            }
+
+            return failed;
+        }
+
+        // Current, a kept version in Old and the README: everything goes, the folder too.
+        Repo clean = Make("Clean", "Clean", pc, "app (v2).zip");
+        string cleanOld = Touch(Path.Combine(FolderOf(clean), "Old", "app (v1).zip"));
+        Touch(Path.Combine(FolderOf(clean), "README.md"));
+        RepoStore.SetCurrent(clean.Id, release, clean.CurrentFiles,
+            [new PreviousVersion(new VersionRef("v1", null, VersionKind.Release), [DownloadPaths.ToRelative(cleanOld)])]);
+        clean = RepoStore.Get(clean.Id)!;
+        Check("files recorded and on disk: has downloads", true, RepoRemoval.HasDownloads(clean));
+
+        // The user's own file beside the download: the folder stays, with it.
+        Repo mine = Make("Mine", "Mine", pc, "tool (v2).zip");
+        string notes = Touch(Path.Combine(FolderOf(mine), "my notes.txt"), "mine");
+
+        // A folder holding another repository's folder, which stays.
+        Repo outer = Make("Outer", "Outer", top, "outer (v2).zip");
+        Repo inner = Make("Inner", @"Outer\Cores\Inner", top, "inner (v2).zip");
+        Directory.CreateDirectory(Path.Combine(FolderOf(inner), "Old"));
+
+        Repo empty = Make("Empty", "Empty", pc);
+        Check("nothing downloaded: no downloads", false, RepoRemoval.HasDownloads(empty));
+        Repo gone = Make("Gone", "Gone", pc, "gone (v2).zip");
+        File.Delete(DownloadPaths.ToAbsolute(gone.CurrentFiles[0]));
+        Check("recorded but deleted by hand: no downloads", false, RepoRemoval.HasDownloads(gone));
+
+        RemovalResult result = RepoRemoval.DeleteDownloads([clean, mine, outer], filters, recycle: Recycle);
+        Check("no warnings", 0, result.Warnings.Count);
+        Check("the files went to the Recycle Bin, README.md with the last of them",
+            "app (v1).zip|app (v2).zip|outer (v2).zip|README.md|tool (v2).zip",
+            string.Join("|", recycled.Order(StringComparer.OrdinalIgnoreCase)));
+        Check("Clean: the folder gone, Old and README.md with it", false, Directory.Exists(FolderOf(clean)));
+        Check("Mine: the download deleted", false, File.Exists(DownloadPaths.ToAbsolute(mine.CurrentFiles[0])));
+        Check("Mine: the user's file stays", true, File.Exists(notes));
+        Check("Outer: its download deleted", false, File.Exists(DownloadPaths.ToAbsolute(outer.CurrentFiles[0])));
+        Check("Outer: the repository inside it keeps its file", true, File.Exists(DownloadPaths.ToAbsolute(inner.CurrentFiles[0])));
+        Check("Outer: ... and its empty Old", true, Directory.Exists(Path.Combine(FolderOf(inner), "Old")));
+        Check("the folders kept are reported", string.Join("|", new[] { FolderOf(mine), FolderOf(outer) }.Order()),
+            string.Join("|", result.KeptFolders.Order()));
+        Check("the tree's folder on disk stays while something is in it", true, Directory.Exists(AppsPath("Removal", "PC")));
+
+        // Both nested ones going: the inner folder first, then the outer one, empty by then.
+        result = RepoRemoval.DeleteDownloads([outer, inner], filters, recycle: Recycle);
+        Check("nested, both going: nothing kept", 0, result.KeptFolders.Count);
+        Check("nested, both going: the outer folder gone", false, Directory.Exists(FolderOf(outer)));
+
+        // The last repository of a folder of the tree: that folder on disk goes too, the download folder never.
+        Repo lone = Make("Lone", "Lone", lonely, "lone (v2).zip");
+        RepoRemoval.DeleteDownloads([lone], filters, recycle: Recycle);
+        Check("the tree's folder left empty goes", false, Directory.Exists(AppsPath("Lonely")));
+        Check("the download folder itself stays", true, Directory.Exists(AppPaths.AppsDir));
+
+        // A file in use: reported, and its folder kept.
+        Repo busy = Make("Busy", "Busy", pc, "busy (v2).zip");
+
+        using (new FileStream(DownloadPaths.ToAbsolute(busy.CurrentFiles[0]), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            result = RepoRemoval.DeleteDownloads([busy], filters, recycle: Recycle);
+        }
+
+        Check("file in use reported", 1, result.Warnings.Count(w => w.Contains("busy (v2).zip", StringComparison.Ordinal)));
+        Check("file in use: its folder kept", FolderOf(busy), string.Join("|", result.KeptFolders));
+
+        // Several repositories at once, in one go.
+        RepoStore.Delete([clean.Id, mine.Id, lone.Id]);
+        Check("several deleted at once", 0, RepoStore.List().Count(r => r.Id == clean.Id || r.Id == mine.Id || r.Id == lone.Id));
+        Check("their kept versions with them", 0, RepoStore.PreviousVersions(clean.Id).Count);
+        Check("the others stay", true, RepoStore.Get(busy.Id) is not null);
+
+        // A folder of the tree deleted with its repositories, its subfolders' included.
+        int deleted = FilterStore.Delete(top);
+        // Outer and Inner in it; Empty, Gone and Busy in its subfolder.
+        Check("folder deleted with the repositories in it and below it", 5, deleted);
+        Check("... none of them left", 0, RepoStore.List().Count(r => r.Path.StartsWith("removal/", StringComparison.Ordinal)));
+        Check("... the subfolder gone", false, FilterStore.List().Any(f => f.Id == pc));
+        Check("... a folder elsewhere stays", true, FilterStore.List().Any(f => f.Id == lonely));
+
+        Check("the Recycle Bin holds what went", true, File.Exists(Path.Combine(bin, "lone (v2).zip")));
+        Check("nothing to send, nothing asked of Windows", 0, RecycleBin.Send([], IntPtr.Zero).Count);
+
+        FilterStore.Delete(lonely);
+        Directory.Delete(AppsPath("Removal"), recursive: true);
+        Directory.Delete(bin, recursive: true);
     }
 
 

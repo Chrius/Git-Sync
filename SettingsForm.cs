@@ -40,7 +40,7 @@ internal sealed class SettingsForm : Form
             Padding = new Point(12, 6)
         };
 
-        _filtersTab = new FiltersTab();
+        _filtersTab = new FiltersTab(downloadsRunning);
         _sitesTab = new SitesTab();
 
         _dataTab = new DataTab(downloadsRunning);

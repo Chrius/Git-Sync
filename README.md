@@ -48,6 +48,11 @@ folders of your own, and downloads the releases you pick.
   number of versions to keep, the oldest picks are skipped. The pinned version stays as it was.
 - **Pin a version.** Right-click → *Versions* lists every release on the site; pick an older
   one to stay on it.
+- **Delete, one or many.** Right-click → *Delete* removes a repository from the list, and
+  *Bulk Delete* lists the repositories shown to tick several at once. Deleting a folder in
+  Settings → Filters takes the repositories inside it along, once you confirm. Each time,
+  if any of them has downloaded files, you choose whether those go to the Recycle Bin too
+  or their folders stay as they are.
 - **Add by link.** Drag a repository link from the browser onto the window, or press
   **Ctrl+V** with one copied. Self-hosted servers are recognised automatically.
 - **Tokens and limits.** Settings → Sites takes a token per site and shows how many API
