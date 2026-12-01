@@ -386,7 +386,7 @@ internal sealed class MainForm : Form
 
         if (AutoCheck.IsDue(_auto.LastFullCheck, _auto.Minutes, DateTimeOffset.UtcNow))
         {
-            RefreshRepos(RepoStore.List(), everything: true);
+            RefreshRepos(RepoStore.List(), everything: true, source: _auto.CheckSource, automatic: true);
         }
     }
 
@@ -403,6 +403,7 @@ internal sealed class MainForm : Form
         _sites = SiteStore.List();
         _filters = FilterStore.List();
         _repos = RepoStore.List();
+        RepoRow.FullSourceForAll = PreferenceStore.FullSource();
 
         _loadingTree = true;
         _tree.Load(_filters, selected);
@@ -527,8 +528,9 @@ internal sealed class MainForm : Form
     private Site? SiteOf(Repo repo) => _sites.FirstOrDefault(s => s.Id == repo.SiteId);
 
     /// <summary>Repos Update All would go through: not the ones already downloading from their row.</summary>
+    /// <summary>A newer release, or source code to bring for a repo already downloaded (see <see cref="SourceSync.UpdateAllList"/>).</summary>
     private List<Repo> PendingUpdates() =>
-        [.. VersionState.PendingUpdates(_repos).Where(r => !_downloads.ContainsKey(r.Id))];
+        [.. SourceSync.UpdateAllList(_repos, RepoRow.FullSourceForAll).Where(r => !_downloads.ContainsKey(r.Id))];
 
     private void UpdateAllButton()
     {
@@ -560,10 +562,10 @@ internal sealed class MainForm : Form
         FilterFolder? folder = FilterTree.FolderOf(_tree.SelectedNode);
         string where = InFolder(folder);
 
-        int updates = VersionState.PendingUpdates(shown).Count;
+        int updates = SourceSync.UpdateAllList(shown, RepoRow.FullSourceForAll).Count;
         // An ignored repository with an error (one deleted from its site) is
         // not news: counted here, it would say "could not be checked" forever.
-        int failed = shown.Count(r => r.Error.Length > 0 && !r.IgnoreOnRefresh);
+        int failed = shown.Count(r => (r.Error.Length > 0 && !r.IgnoreOnRefresh) || RepoRow.SourceFailed(r));
 
         string text = (inFolder.Count, shown.Count) switch
         {
@@ -614,9 +616,11 @@ internal sealed class MainForm : Form
     // ---------- refresh ----------
 
     /// <summary>
-    /// With "All" selected everything is checked at once. With a folder
-    /// selected, a small menu above the button asks whether to check
-    /// everything or only that folder (with its subfolders).
+    /// The Refresh button's menu (see <see cref="RefreshChoices"/>): the
+    /// releases of everything or of the selected folder and, when any
+    /// repository downloads its full source code, the source code apart and
+    /// both together. Without source code and with "All" selected there is no
+    /// menu: everything is checked at once, as before.
     /// </summary>
     private void RefreshClicked()
     {
@@ -633,16 +637,22 @@ internal sealed class MainForm : Form
         }
 
         List<Repo> all = RepoStore.List();
+        FilterFolder? folder = FilterTree.FolderOf(_tree.SelectedNode);
+        List<Repo> inFolder = folder is null ? all : VisibleRepos(all);
+        bool everyRepo = PreferenceStore.FullSource();
 
-        if (FilterTree.FolderOf(_tree.SelectedNode) is not { } folder)
+        var counts = new RefreshCounts(
+            all.Count, VersionState.ToRefresh(all).Count,
+            inFolder.Count, VersionState.ToRefresh(inFolder).Count,
+            all.Count(r => SourceSync.Wanted(r, everyRepo)), inFolder.Count(r => SourceSync.Wanted(r, everyRepo)));
+
+        bool withSource = everyRepo || all.Any(r => r.FullSource);
+
+        if (RefreshChoices.Build(withSource, folder?.Name, counts) is not { } choices)
         {
             RefreshRepos(all, everything: true);
             return;
         }
-
-        List<Repo> inFolder = VisibleRepos(all);
-        int allChecked = VersionState.ToRefresh(all).Count;
-        int folderChecked = VersionState.ToRefresh(inFolder).Count;
 
         _refreshMenu?.Dispose();
         _refreshMenu = new ContextMenuStrip
@@ -653,48 +663,83 @@ internal sealed class MainForm : Form
             ShowImageMargin = false
         };
 
-        // The counts are what will be checked; the ignored ones are named apart,
-        // so the numbers still add up to what the status line says.
-        _refreshMenu.Items.Add(new ToolStripMenuItem(
-            $"Refresh everything ({Count(allChecked)}{Ignored(all.Count - allChecked)})",
-            null, (_, _) => RefreshRepos(all, everything: true))
-        {
-            Enabled = allChecked > 0
-        });
+        RefreshPart? previous = null;
 
-        // "&&": a single "&" in a folder name would become a shortcut underline.
-        _refreshMenu.Items.Add(new ToolStripMenuItem(
-            $"Refresh only \"{folder.Name.Replace("&", "&&", StringComparison.Ordinal)}\" "
-            + $"({Count(folderChecked)}{Ignored(inFolder.Count - folderChecked)})",
-            null, (_, _) => RefreshRepos(inFolder, everything: false))
+        foreach (RefreshChoice choice in choices)
         {
-            Enabled = folderChecked > 0
-        });
+            // A line between everything, the releases and the source code.
+            if (previous is { } last && last != choice.Part)
+            {
+                _refreshMenu.Items.Add(new ToolStripSeparator());
+            }
+
+            previous = choice.Part;
+            List<Repo> scope = choice.InFolder ? inFolder : all;
+
+            _refreshMenu.Items.Add(new ToolStripMenuItem(choice.Text, null, (_, _) => RefreshRepos(scope,
+                everything: !choice.InFolder && choice.Part != RefreshPart.SourceCode,
+                releases: choice.Part != RefreshPart.SourceCode,
+                source: choice.Part != RefreshPart.Releases))
+            {
+                Enabled = choice.Enabled
+            });
+        }
 
         // Above the button: it sits at the bottom of the window.
         _refreshMenu.Show(_refresh, new Point(0, -2), ToolStripDropDownDirection.AboveRight);
-
-        static string Count(int n) => n == 1 ? "1 repository" : $"{n} repositories";
-        static string Ignored(int n) => n > 0 ? $", {n} ignored" : string.Empty;
     }
 
     /// <param name="everything">
-    /// Every repository is being checked. Only then does the automatic
-    /// check's period start over: a folder-only refresh leaves the rest unchecked.
+    /// Every repository's releases are being checked. Only then does the
+    /// automatic check's period start over: a folder-only refresh leaves the rest unchecked.
     /// </param>
-    private async void RefreshRepos(List<Repo> repos, bool everything)
+    /// <param name="releases">Check the releases (the Latest column).</param>
+    /// <param name="source">
+    /// Ask whether the full source code of the repositories that download it
+    /// has new commits. Only asked: the download comes with Download/Update
+    /// and Update All, as the user wanted.
+    /// </param>
+    /// <param name="automatic">The automatic check: nobody is there to answer a question.</param>
+    private async void RefreshRepos(List<Repo> repos, bool everything, bool releases = true, bool source = false, bool automatic = false)
     {
         if (_refreshing)
         {
             return;
         }
 
+        // Git first: a list imported from a computer that has it can arrive,
+        // ticked, on one that does not. Asked before anything starts.
+        List<Repo> toSync = source ? [.. repos.Where(r => SourceSync.Wanted(r))] : [];
+        string? sourceNote = null;
+
+        if (toSync.Count > 0 && SourceSync.FindGit() is null)
+        {
+            if (automatic)
+            {
+                // Asked every period, the question would wait for nobody: said on the status line instead.
+                sourceNote = SourceSync.NoGitAutomatic;
+            }
+            else if (DarkMessageBox.Show(this, SourceSync.NoGitQuestion(toSync.Count, checking: true), "Git-Sync",
+                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                return;
+            }
+            else
+            {
+                // "Continue with the releases only": the same repositories'
+                // releases, also when only the source code was asked for.
+                releases = true;
+            }
+
+            toSync = [];
+        }
+
         // "Ignore on refresh" (a repository deleted from its site) is left
         // out of every refresh: the button, the automatic check and the check
         // of an import. It keeps its last answer, and its grey X says why.
-        repos = VersionState.ToRefresh(repos);
+        repos = releases ? VersionState.ToRefresh(repos) : [];
 
-        if (repos.Count == 0)
+        if (repos.Count == 0 && toSync.Count == 0)
         {
             // Done all the same, or the automatic check would come back every 30 s.
             if (everything)
@@ -703,7 +748,9 @@ internal sealed class MainForm : Form
                 _auto = AutoCheck.Load();
             }
 
-            UpdateSummary("Nothing to check: every repository here is ignored on refresh");
+            UpdateSummary(sourceNote ?? (releases
+                ? "Nothing to check: every repository here is ignored on refresh"
+                : "No repository here downloads its source code"));
             return;
         }
 
@@ -716,43 +763,54 @@ internal sealed class MainForm : Form
         ShowRefreshAsStop(true);
 
         int done = 0;
-        SetStatus($"Checking 0/{repos.Count}…", Theme.Text);
 
-        // A few at a time: all at once would trip the sites' abuse limits on a long list.
-        using var gate = new SemaphoreSlim(RefreshParallel);
-
-        await Task.WhenAll(repos.Select(async repo =>
+        if (repos.Count > 0)
         {
-            try
-            {
-                await gate.WaitAsync(cancel.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
+            SetStatus($"Checking 0/{repos.Count}…", Theme.Text);
 
-            bool checkedIt;
+            // A few at a time: all at once would trip the sites' abuse limits on a long list.
+            using var gate = new SemaphoreSlim(RefreshParallel);
 
-            try
+            await Task.WhenAll(repos.Select(async repo =>
             {
-                checkedIt = await CheckAsync(repo, cancel.Token);
-            }
-            finally
-            {
-                gate.Release();
-            }
+                try
+                {
+                    await gate.WaitAsync(cancel.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
 
-            if (checkedIt)
-            {
-                done++;
-            }
+                bool checkedIt;
 
-            if (!IsDisposed && !cancel.IsCancellationRequested)
-            {
-                SetStatus($"Checking {done}/{repos.Count}…", Theme.Text);
-            }
-        }));
+                try
+                {
+                    checkedIt = await CheckAsync(repo, cancel.Token);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+
+                if (checkedIt)
+                {
+                    done++;
+                }
+
+                if (!IsDisposed && !cancel.IsCancellationRequested)
+                {
+                    SetStatus($"Checking {done}/{repos.Count}…", Theme.Text);
+                }
+            }));
+        }
+
+        // The source code after the releases: what the user waits to see
+        // first is the new versions.
+        if (toSync.Count > 0 && !cancel.IsCancellationRequested && !IsDisposed)
+        {
+            sourceNote = await CheckSourcesAsync(toSync, cancel.Token);
+        }
 
         if (IsDisposed)
         {
@@ -769,7 +827,7 @@ internal sealed class MainForm : Form
             // Not a full check: the period does not start over, and the
             // automatic check holds off one period rather than starting again.
             _autoHeldUntil = DateTimeOffset.UtcNow.AddMinutes(_auto.Minutes);
-            UpdateSummary($"Check stopped after {done} of {repos.Count}");
+            UpdateSummary(repos.Count > 0 ? $"Check stopped after {done} of {repos.Count}" : "Source code stopped");
         }
         else
         {
@@ -780,11 +838,171 @@ internal sealed class MainForm : Form
                 _autoHeldUntil = DateTimeOffset.MinValue;
             }
 
-            UpdateSummary();
+            UpdateSummary(sourceNote);
         }
 
         Resort();
     }
+
+    /// <summary>
+    /// Asks each site which commit the source code is at, without downloading
+    /// anything ("git ls-remote"), a few at a time: the row then offers the
+    /// update, and the status line says how many have one. The download
+    /// itself is Download/Update's and Update All's.
+    /// </summary>
+    private async Task<string> CheckSourcesAsync(List<Repo> repos, CancellationToken cancel)
+    {
+        int done = 0, failed = 0;
+        SetStatus($"Checking source code 0/{repos.Count}…", Theme.Text);
+
+        using var gate = new SemaphoreSlim(RefreshParallel);
+
+        await Task.WhenAll(repos.Select(async repo =>
+        {
+            try
+            {
+                await gate.WaitAsync(cancel);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            try
+            {
+                if (SiteOf(repo) is not { } site)
+                {
+                    return;
+                }
+
+                (_, string error) = await SourceSync.CheckAndRecordAsync(site, RepoStore.Get(repo.Id) ?? repo, cancel);
+                done++;
+                failed += error.Length > 0 ? 1 : 0;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                gate.Release();
+            }
+
+            if (!IsDisposed && !cancel.IsCancellationRequested)
+            {
+                ReloadRepo(repo.Id);
+                SetStatus($"Checking source code {done}/{repos.Count}…", Theme.Text);
+            }
+        }));
+
+        List<Repo> now = [.. repos.Select(r => RepoStore.Get(r.Id)).OfType<Repo>()];
+        int behind = now.Count(SourceSync.Behind);
+        int notYet = now.Count(r => r.Source is null && r.SourceError.Length == 0);
+
+        var parts = new List<string>();
+
+        if (behind > 0)
+        {
+            parts.Add(behind == 1 ? "1 with new commits" : $"{behind} with new commits");
+        }
+
+        if (notYet > 0)
+        {
+            parts.Add($"{notYet} not downloaded yet");
+        }
+
+        if (failed > 0)
+        {
+            parts.Add($"{failed} could not be checked");
+        }
+
+        return "Source code: " + (parts.Count > 0 ? string.Join(", ", parts) : "up to date");
+    }
+
+    /// <summary>
+    /// One repository's source code, its row showing Git's progress. Called
+    /// from a download too, which already marks the row as busy.
+    /// </summary>
+    private async Task<SourceResult> SyncSourceAsync(Repo listed, CancellationToken cancel)
+    {
+        Repo repo = RepoStore.Get(listed.Id) ?? listed;
+
+        if (SiteOf(repo) is not { } site)
+        {
+            return new SourceResult(SourceOutcome.Failed, repo.Source, "Its site is not in Settings > Sites.");
+        }
+
+        bool own = !_downloads.ContainsKey(repo.Id);
+        bool finished = false;
+        SetProgress(repo.Id, new DownloadProgress(null, 0, Source: true));
+
+        var progress = new Progress<double>(fraction =>
+        {
+            if (!finished)
+            {
+                SetProgress(repo.Id, new DownloadProgress(fraction, 0, Source: true));
+            }
+        });
+
+        try
+        {
+            return await SourceSync.SyncAndRecordAsync(site, repo, _filters, progress, cancel);
+        }
+        finally
+        {
+            finished = true;
+
+            if (own)
+            {
+                _downloads.Remove(repo.Id);
+
+                if (!IsDisposed)
+                {
+                    _list.RowOf(repo.Id)?.SetProgress(null);
+                }
+            }
+
+            if (!IsDisposed)
+            {
+                ReloadRepo(repo.Id);
+            }
+        }
+    }
+
+    /// <summary>Download/Update on a row whose release needs nothing: the source code alone, with Git.</summary>
+    private async Task DownloadSourceOnlyAsync(Repo repo)
+    {
+        if (SourceSync.FindGit() is null)
+        {
+            Warn($"{repo.Name}: {SourceSync.NoGitForSource}");
+            return;
+        }
+
+        try
+        {
+            SourceResult result = await SyncSourceAsync(repo, _closing.Token);
+
+            if (!IsDisposed && result.Outcome != SourceOutcome.Cancelled)
+            {
+                SetStatus($"{repo.Name}:" + SourceNote(result), result.Outcome == SourceOutcome.Failed ? Theme.Amber : Theme.DimText);
+                Resort();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Closing the app.
+        }
+    }
+
+    /// <summary>What a download says about the source code that followed it.</summary>
+    private static string SourceNote(SourceResult result) => result.Outcome switch
+    {
+        SourceOutcome.Cloned => " Source code cloned.",
+        SourceOutcome.Updated => " Source code updated.",
+        SourceOutcome.UpToDate => " Source code up to date.",
+        SourceOutcome.Failed => " Source code: " + result.Error,
+        _ => string.Empty
+    };
 
     private void ShowRefreshAsStop(bool stop)
     {
@@ -856,9 +1074,39 @@ internal sealed class MainForm : Form
         Site? site = SiteOf(repo);
         VersionRef? target = redownload ? repo.Current : VersionState.Target(repo);
 
-        if (site is null || target is null)
+        if (site is null)
         {
             return;
+        }
+
+        // The release is as it should be and only the source code has
+        // something new (or was never cloned): nothing to choose, Git only.
+        if (!redownload && SourceSync.OnlySourceDue(repo, RepoRow.FullSourceForAll))
+        {
+            await DownloadSourceOnlyAsync(repo);
+            return;
+        }
+
+        if (target is null)
+        {
+            return;
+        }
+
+        // After the release's files, the full source code when this repo
+        // downloads it — asked about first when Git is missing (a list
+        // imported from a computer that has it). Not for a redownload: that
+        // is about the files of the version on disk.
+        bool withSource = !redownload && SourceSync.Wanted(repo);
+
+        if (withSource && SourceSync.FindGit() is null)
+        {
+            if (DarkMessageBox.Show(this, SourceSync.NoGitQuestion(1), "Git-Sync",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                return;
+            }
+
+            withSource = false;
         }
 
         SetProgress(repo.Id, new DownloadProgress(0, 0));
@@ -875,7 +1123,7 @@ internal sealed class MainForm : Form
             string tag = release.ToVersion().DisplayTag;
 
             // A redownload offers whatever is on disk, even a source archive
-            // picked while "Show source code" was on and since switched off.
+            // picked while "Show source code with releases" was on and since switched off.
             bool showSource = PreferenceStore.ShowSource()
                 || (redownload && DownloadPaths.PreChecked(release.Sources, tag, repo.CurrentFiles, repo.Current?.DisplayTag).Count > 0);
 
@@ -883,7 +1131,7 @@ internal sealed class MainForm : Form
 
             if (files.Count == 0)
             {
-                Warn($"{repo.Name}: this version has no files to download.");
+                Warn(release.OnlySource ? $"{repo.Name}: {Release.OnlySourceText}" : $"{repo.Name}: this version has no files to download.");
                 return;
             }
 
@@ -913,15 +1161,21 @@ internal sealed class MainForm : Form
             DownloadOutcome outcome = await Downloader.DownloadAsync(
                 site, repo, _filters, release, chosen, progress, _closing.Token, redownload);
 
-            if (outcome.Warnings.Count > 0)
+            string text = outcome.Warnings.Count > 0
+                ? $"{repo.Name}: " + string.Join(" ", outcome.Warnings)
+                : $"{repo.Name}: {tag} downloaded {(redownload ? "again " : "")}"
+                  + (chosen.Count == 1 ? "(1 file)." : $"({chosen.Count} files).");
+            Color color = outcome.Warnings.Count > 0 ? Theme.Amber : Theme.DimText;
+
+            if (withSource)
             {
-                SetStatus($"{repo.Name}: " + string.Join(" ", outcome.Warnings), Theme.Amber);
+                SetStatus(text, color);
+                SourceResult source = await SyncSourceAsync(repo, _closing.Token);
+                text += SourceNote(source);
+                color = source.Outcome == SourceOutcome.Failed ? Theme.Amber : color;
             }
-            else
-            {
-                SetStatus($"{repo.Name}: {tag} downloaded {(redownload ? "again " : "")}"
-                          + (chosen.Count == 1 ? "(1 file)." : $"({chosen.Count} files)."), Theme.DimText);
-            }
+
+            SetStatus(text, color);
         }
         catch (ApiException error)
         {
@@ -1062,7 +1316,31 @@ internal sealed class MainForm : Form
             return;
         }
 
-        using (var window = new UpdateAllForm(pending, _sites, _filters))
+        // Asked once for the whole list, before it starts: the source code
+        // needs Git, which a list imported from another computer may lack.
+        bool withSource = true;
+        int wantSource = pending.Count(r => SourceSync.Wanted(r));
+
+        if (wantSource > 0 && SourceSync.FindGit() is null)
+        {
+            if (DarkMessageBox.Show(this, SourceSync.NoGitQuestion(wantSource), "Git-Sync",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                return;
+            }
+
+            withSource = false;
+
+            // Going on without Git: the ones with only source code to bring have nothing left.
+            pending = [.. pending.Where(r => VersionState.StatusOf(r) == RepoStatus.Update)];
+
+            if (pending.Count == 0)
+            {
+                return;
+            }
+        }
+
+        using (var window = new UpdateAllForm(pending, _sites, _filters, withSource))
         {
             window.ShowDialog(this);
         }
@@ -1331,6 +1609,10 @@ internal sealed class MainForm : Form
             RepoStore.SetLatest(repo.Id, latest?.ToVersion(), DateTimeOffset.UtcNow);
             ReloadRepo(repo.Id);
         };
+
+        // The row under the menu was never told the pointer left it; once the
+        // menu is gone, the highlight follows where the pointer really is.
+        menu.Closed += (_, _) => BeginInvoke(_list.SyncHover);
 
         // The versions are fetched by the menu itself, only when its Versions submenu opens.
         _menu = menu;

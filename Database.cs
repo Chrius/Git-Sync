@@ -102,6 +102,27 @@ internal static class Database
         EnsureColumn(connection, "Repos", "IgnoreOnRefresh", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(connection, "Repos", "IgnorePrereleases", "INTEGER NOT NULL DEFAULT 0");
 
+        // The full source code cloned with Git (SourceSync): asked for by this
+        // repo alone, and the clone's state after its last sync.
+        EnsureColumn(connection, "Repos", "FullSource", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(connection, "Repos", "SourceCommit", "TEXT NULL");
+        EnsureColumn(connection, "Repos", "SourceDate", "TEXT NULL");
+        EnsureColumn(connection, "Repos", "SourceBranch", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "Repos", "SourceError", "TEXT NOT NULL DEFAULT ''");
+
+        // The commit the site's branch was at when Refresh last asked: ahead
+        // of the clone's, the source code has an update to download.
+        EnsureColumn(connection, "Repos", "SourceLatest", "TEXT NULL");
+
+        // Out of the Files tab's "full source code for every repository".
+        EnsureColumn(connection, "Repos", "IgnoreSource", "INTEGER NOT NULL DEFAULT 0");
+
+        // Files the clone could not have, their names not allowed on Windows.
+        EnsureColumn(connection, "Repos", "SourceLeftOut", "TEXT NOT NULL DEFAULT ''");
+
+        // Submodules at their newest commit: the one the project links to is gone from their site.
+        EnsureColumn(connection, "Repos", "SourceUnpinned", "TEXT NOT NULL DEFAULT ''");
+
         EnsureSites(connection);
     }
 

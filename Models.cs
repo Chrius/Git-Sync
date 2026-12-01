@@ -96,6 +96,32 @@ internal sealed class Repo
     /// </summary>
     public bool IgnorePrereleases { get; set; }
 
+    /// <summary>
+    /// "Download the full source code with Git" for this repository alone (Edit).
+    /// The Files tab's setting asks it for every repository; either one is enough.
+    /// </summary>
+    public bool FullSource { get; set; }
+
+    /// <summary>
+    /// "Ignore source on refresh" (Edit): out of the Files tab's setting for
+    /// every repository — its source code is neither checked nor downloaded,
+    /// its releases still are. Shown and used only while that setting is on;
+    /// without it, <see cref="FullSource"/> alone decides.
+    /// </summary>
+    public bool IgnoreSource { get; set; }
+
+    /// <summary>The clone in its Source folder after the last sync; null when there is none.</summary>
+    public SourceState? Source { get; set; }
+
+    /// <summary>Why the last source check or sync failed; empty when it worked. Apart from <see cref="Error"/>, the releases' own.</summary>
+    public string SourceError { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The commit the site's branch was at when Refresh last asked (it only
+    /// asks; the download comes with Download/Update). Null before any check.
+    /// </summary>
+    public string? SourceLatest { get; set; }
+
     public VersionRef? Latest { get; set; }
     public VersionRef? Current { get; set; }
 
@@ -111,6 +137,39 @@ internal sealed class Repo
     public DateTimeOffset? CheckedAt { get; set; }
 
     public string ShortName => RepoAddress.LastSegment(Path);
+}
+
+/// <summary>The commit a repository's Source clone is at: what the row shows when no release is downloaded.</summary>
+/// <param name="Commit">Full hash.</param>
+/// <param name="Date">The commit's date.</param>
+/// <param name="Branch">The branch checked out ("main"), or empty.</param>
+/// <param name="LeftOut">
+/// Files of the project the clone does not have, one per line: their names
+/// are not allowed on Windows (see <see cref="SourceSync.FitsWindows"/>).
+/// </param>
+/// <param name="Unpinned">
+/// Submodules not as the project links them: at their newest commit, because
+/// their site no longer has the linked one, or not there at all, because their
+/// site does not give them out (private, or deleted): "path\tlinked
+/// commit\tcommit it is at", the last empty for one not there; one per line.
+/// </param>
+internal sealed record SourceState(string Commit, DateTimeOffset? Date, string Branch, string LeftOut = "", string Unpinned = "")
+{
+    public string Short => Commit.Length > 7 ? Commit[..7] : Commit;
+
+    public string[] LeftOutPaths => LeftOut.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary><see cref="Unpinned"/>, read: each submodule's path, the commit linked and the one it is at.</summary>
+    public List<(string Path, string Linked, string At)> UnpinnedSubmodules =>
+    [
+        .. Unpinned.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split('\t'))
+            .Where(parts => parts.Length == 3)
+            .Select(parts => (parts[0], parts[1], parts[2]))
+    ];
+
+    /// <summary>As a version, for the Current column: a commit, so it carries the SOURCE tag.</summary>
+    public VersionRef ToVersion() => new(Commit, Date, VersionKind.Commit);
 }
 
 /// <summary>
@@ -142,8 +201,8 @@ internal sealed class Release
     public string Branch { get; init; } = string.Empty;
 
     /// <summary>
-    /// The files offered by default: the uploaded ones, or the source zip when
-    /// the version has none.
+    /// The files offered by default: a release's uploaded ones (none for a
+    /// release with only its source), a commit's source zip.
     /// </summary>
     public List<ReleaseFile> Files { get; init; } = [];
 
@@ -153,14 +212,21 @@ internal sealed class Release
     public VersionRef ToVersion() => new(Tag, Date, Kind);
 
     /// <summary>
-    /// What the file picker lists. With "Show source code when downloading" on,
+    /// What the file picker lists. With "Show source code with releases" on,
     /// every source archive joins the uploaded files, as on the site's own
-    /// release page; otherwise the archives stay hidden unless the version has
-    /// nothing else.
+    /// release page; off, only the uploaded files — a release with nothing
+    /// else offers nothing (see <see cref="OnlySource"/>).
     /// </summary>
     public List<ReleaseFile> Offered(bool showSource) => showSource && Sources.Count > 0
         ? [.. Files.Where(f => !f.IsSource), .. Sources]
         : Files;
+
+    /// <summary>A release whose only files are its source archives: offered with "Show source code with releases" alone.</summary>
+    public bool OnlySource => Kind == VersionKind.ReleaseSource && Files.Count == 0 && Sources.Count > 0;
+
+    /// <summary>Said where a release with nothing to download would otherwise be.</summary>
+    internal const string OnlySourceText =
+        "This version has only its source code. Tick \"Show source code with releases\" in Settings > Files to download it.";
 }
 
 /// <param name="Name">File name as the server reports it; never trusted as a path.</param>

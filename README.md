@@ -15,9 +15,9 @@ folders of your own, and downloads the releases you pick.
   or `owner/repo` has every word typed, inside the selected folder, or everywhere under *All*.
 - **Latest / Current at a glance.** Refresh checks every repository (or only the selected
   folder) and shows the newest version next to the one you have; while it checks, the button
-  turns into **Stop**. Repositories that publish
-  no files are marked **SOURCE** and get their source archive instead; a repository that
-  could not be checked shows a red ✕ with the reason.
+  turns into **Stop**. Source code is marked **SOURCE**: a release with no files of its own, a
+  repository with no releases, or the full source code below. A repository that could not be
+  checked shows a red ✕ with the reason.
 - **Download and Update.** You see a release's files before anything is downloaded and pick
   which ones; the next update pre-selects the same files. **Update All** walks through every
   repository with a newer version, one at a time.
@@ -25,15 +25,35 @@ folders of your own, and downloads the releases you pick.
   so a wrong pick can be fixed: tick the right file, untick the wrong one and it is deleted.
 - **Choose what is listed.** Settings → Files hides files by name, one pattern per line
   (`*.tar.gz`, `*-linux-*`); *Show All Files* brings them back for that time. *Show source
-  code when downloading* lists each release's Source code (zip) and (tar.gz) with its other files.
+  code with releases* lists each release's Source code (zip) and (tar.gz) with its other files.
+- **The full source code, kept current with Git.** *Download the full source code with Git*
+  (Settings → Files for every repository, or a repository's Edit window for that one) clones
+  each repository into a `Source` folder inside its own folder, and then only updates it. The
+  project comes with its whole history; its submodules come with only the commit it uses,
+  which is a fraction of their size. A submodule whose commit cannot be had that way is
+  downloaded whole, and if its site no longer has that commit at all (deleted with its
+  branch), it gets its newest commit instead and a grey ✕ in the list says so. One its site
+  does not give out at all (a private repository) is left empty and the rest of the project
+  downloaded, with the same ✕. Submodules linked by SSH address (`git@github.com:…`) are
+  fetched over HTTPS, where the site's token applies. With it on
+  for every repository, a repository's *Ignore source on refresh* (Edit) leaves that one's
+  source code out, and a grey ✕ says so too. Refresh offers *Refresh Releases*, *Refresh Source Code* and *Refresh Everything*, for
+  all repositories or the selected folder: the source code is only checked for new commits
+  there, and downloaded with the repository's Download / Update button or Update All. Needs
+  [Git](https://git-scm.com) installed; without it, Git-Sync asks whether to go on with the
+  releases only. A clone you changed is never updated over your changes. A file named as
+  Windows does not allow (`a*.c`, `notes:1.txt`, `aux.h`), which stops plain Git from writing
+  any of the project, is left out of the clone instead, and the grey ✕ names it.
 - **Automatic checks.** Settings → Automation can check every repository on its own, every
-  30 minutes to 12 hours.
+  30 minutes to 12 hours, and the source code too if you like.
 - **Export and import.** Settings → Data saves your repositories and their folders to a JSON
   file, and imports such a file into another install, folder by folder: into the same folder,
   one of yours, or not at all. Repositories already in the list are skipped. Tokens are never
   exported.
-- **Check Files.** Settings → Data lists the downloaded files that are no longer on disk, and
-  anything in the download folder that belongs to no repository.
+- **Check Files.** Settings → Data lists the downloaded files that are no longer on disk, the
+  source code folders that were deleted, and anything in the download folder that belongs to
+  no repository. *Forget Missing Files* drops them from the records, so a deleted source code
+  folder can be downloaded again.
 - **Version in every file name.** Files are saved as `name (build-212).zip`, so builds that
   only differ by a hash can be told apart. The repository's `README.md` is saved beside them.
 - **Keep previous versions** per repository, or let each update replace the old files. Keep
@@ -67,7 +87,7 @@ folders of your own, and downloads the releases you pick.
   hold subfolders (`Emulators\Ky`), even inside another repository's folder — each keeps its
   own files and its own `Old`. *Custom folder* in its Edit window puts it anywhere on disk,
   outside the download folder.
-- **Download folder.** Settings → Data → *Use custom download folder* sends the downloads to
+- **Download folder.** Settings → Files → *Use custom download folder* sends the downloads to
   another folder, on any drive, instead of `Apps`. Switching asks whether to move what is
   already downloaded along, or to leave it where it is.
 

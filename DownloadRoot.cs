@@ -235,7 +235,12 @@ internal static class FolderTransfer
         {
             foreach (string file in made)
             {
-                TryDelete(() => File.Delete(file));
+                TryDelete(() =>
+                {
+                    // A copy keeps the read-only mark of Git's object files.
+                    File.SetAttributes(file, FileAttributes.Normal);
+                    File.Delete(file);
+                });
             }
 
             // Deepest first, so each folder is empty when its turn comes.
@@ -256,12 +261,16 @@ internal static class FolderTransfer
         {
             try
             {
+                // Git marks its object files read-only, and a delete refuses
+                // those: a moved Source clone was left behind whole.
                 if (Directory.Exists(entry))
                 {
+                    ClearReadOnly(entry);
                     Directory.Delete(entry, recursive: true);
                 }
                 else
                 {
+                    File.SetAttributes(entry, File.GetAttributes(entry) & ~FileAttributes.ReadOnly);
                     File.Delete(entry);
                 }
             }
@@ -272,6 +281,20 @@ internal static class FolderTransfer
         }
 
         return kept;
+    }
+
+    /// <summary>Takes the read-only mark off every file under a folder (Git's object store has it).</summary>
+    internal static void ClearReadOnly(string folder)
+    {
+        foreach (string file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+        {
+            FileAttributes attributes = File.GetAttributes(file);
+
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+            {
+                File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
+            }
+        }
     }
 
     private static void TryDelete(Action delete)

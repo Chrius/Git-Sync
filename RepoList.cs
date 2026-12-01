@@ -223,18 +223,27 @@ internal sealed class RepoList : Control
                 SendMessage(Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
             }
 
-            IntPtr underPointer = WindowFromPoint(Cursor.Position);
-
-            foreach (RepoRow row in _rows)
-            {
-                row.SyncHover(underPointer);
-            }
+            SyncHover();
 
             RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
         }
         finally
         {
             _laying = false;
+        }
+    }
+
+    /// <summary>
+    /// Lights the row under the pointer and only it. After the right-click
+    /// menu closes: the pointer may be anywhere by then, and no row was told.
+    /// </summary>
+    internal void SyncHover()
+    {
+        IntPtr underPointer = WindowFromPoint(Cursor.Position);
+
+        foreach (RepoRow row in _rows)
+        {
+            row.SyncHover(underPointer);
         }
     }
 
@@ -246,6 +255,16 @@ internal sealed class RepoList : Control
         row.ActionClicked += (_, _) => ActionClicked?.Invoke(this, row.Repo);
         row.EditRequested += (_, _) => EditRequested?.Invoke(this, row.Repo);
         row.MenuRequested += (_, point) => MenuRequested?.Invoke(this, (row.Repo, point));
+
+        // One lit row at most: whatever kept another lit (a message Windows
+        // never sent), the row under the pointer is the only one.
+        row.HoverStarted += (_, _) =>
+        {
+            foreach (RepoRow other in _rows.Where(r => r != row))
+            {
+                other.PutOut();
+            }
+        };
 
         // The rows themselves do not take the focus: the list does.
         row.MouseDown += (_, _) => Focus();

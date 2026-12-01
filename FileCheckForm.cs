@@ -93,16 +93,23 @@ internal sealed class FileCheckForm : Form
         Controls.Add(_forget);
 
         _tips.SetToolTip(_forget,
-            "Stops listing the missing files in the records. The repository keeps its current version.");
+            "Stops listing the missing files in the records. The repository keeps its current version. "
+          + "A missing source code folder can then be downloaded again with Download / Update.");
 
         AcceptButton = close;
     }
 
     private static string Summary(FileCheckResult result)
     {
-        string text = result.Missing.Count == 0
-            ? $"All {Number(result.Checked)} recorded {(result.Checked == 1 ? "file is" : "files are")} in place."
-            : $"{Number(result.Missing.Count)} of the {Number(result.Checked)} recorded files {(result.Missing.Count == 1 ? "is" : "are")} missing.";
+        string folders = FileCheck.Count(result.Clones, "source code folder", "source code folders");
+        string text = (result.MissingFiles, result.MissingClones) switch
+        {
+            (0, 0) => $"All {result.CheckedText} {(result.Checked + result.Clones == 1 ? "is" : "are")} in place.",
+            (var files, 0) => $"{Number(files)} of the {Number(result.Checked)} recorded files {(files == 1 ? "is" : "are")} missing.",
+            (0, var clones) => $"{Number(clones)} of the {folders} {(clones == 1 ? "is" : "are")} missing.",
+            var (files, clones) =>
+                $"Missing: {Number(files)} of the {FileCheck.Count(result.Checked, "recorded file", "recorded files")} and {Number(clones)} of the {folders}."
+        };
 
         if (result.Adopted > 0)
         {
@@ -165,8 +172,7 @@ internal sealed class FileCheckForm : Form
 
         foreach (MissingFile file in _missingFiles)
         {
-            string version = file.Version.Length > 0 ? $" {file.Version}" : string.Empty;
-            _missing.Items.Add(new Line($"{file.RepoName}{version}: {file.Path}", DownloadPaths.ToAbsolute(file.Path)));
+            _missing.Items.Add(new Line(file.Text, DownloadPaths.ToAbsolute(file.Path)));
         }
 
         if (_missingFiles.Count == 0)
@@ -219,11 +225,22 @@ internal sealed class FileCheckForm : Form
 
     private void Forget()
     {
-        string question = _missingFiles.Count == 1
-            ? "Stop listing the missing file in the records?"
-            : $"Stop listing the {Number(_missingFiles.Count)} missing files in the records?";
+        int files = _missingFiles.Count(m => !m.IsClone);
+        int clones = _missingFiles.Count - files;
+        string folders = FileCheck.Count(clones, "source code folder", "source code folders");
 
-        if (DarkMessageBox.Show(this, question + "\n\nNothing on disk changes.", Text,
+        string question = (files, clones) switch
+        {
+            (1, 0) => "Stop listing the missing file in the records?",
+            (_, 0) => $"Stop listing the {Number(files)} missing files in the records?",
+            (0, 1) => "Stop listing the missing source code folder in the records?",
+            (0, _) => $"Stop listing the {folders} that are missing in the records?",
+            _ => $"Stop listing the {FileCheck.Count(files, "file", "files")} and {folders} that are missing in the records?"
+        };
+
+        string after = clones == 0 ? string.Empty : " The source code can then be downloaded again with Download / Update.";
+
+        if (DarkMessageBox.Show(this, question + "\n\nNothing on disk changes." + after, Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
         {
             return;

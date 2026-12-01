@@ -58,6 +58,9 @@
     <Compile Include="..\BulkDownload.cs" />
     <Compile Include="..\RepoRemoval.cs" />
     <Compile Include="..\RecycleBin.cs" />
+    <Compile Include="..\SourceSync.cs" />
+    <Compile Include="..\RowMark.cs" />
+    <Compile Include="..\RefreshChoices.cs" />
     <Compile Include="..\DownloadQueue.cs" />
     <Compile Include="..\VersionFiles.cs" />
     <Compile Include="..\FileCheck.cs" />

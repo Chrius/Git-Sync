@@ -12,10 +12,21 @@ internal static class PreferenceStore
 
     private const string ShowSourceKey = "ShowSourceCode";
 
-    /// <summary>"Show source code when downloading" (Files tab). Off until it is ticked.</summary>
+    /// <summary>"Show source code with releases" (Files tab). Off until it is ticked.</summary>
     internal static bool ShowSource() => Get(ShowSourceKey) == "1";
 
     internal static void SetShowSource(bool show) => Set(ShowSourceKey, show ? "1" : "0");
+
+    private const string FullSourceKey = "FullSourceCode";
+
+    /// <summary>
+    /// "Download the full source code with Git" (Files tab): every repository
+    /// cloned into a Source folder of its own. Off until it is ticked; a
+    /// repository can also ask for it alone (<see cref="Repo.FullSource"/>).
+    /// </summary>
+    internal static bool FullSource() => Get(FullSourceKey) == "1";
+
+    internal static void SetFullSource(bool on) => Set(FullSourceKey, on ? "1" : "0");
 
     private const string ReadmeKey = "DownloadReadme";
 

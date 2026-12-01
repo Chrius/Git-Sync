@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace GitSync;
@@ -76,7 +77,10 @@ internal sealed class RepoRow : Control
 
         // Moving onto the button leaves the row as far as Windows is concerned;
         // without this the row's highlight would blink off under the button.
+        // Leaving the button tells the row nothing either: without the second
+        // handler, a row left by way of its button stayed lit.
         _action.MouseEnter += (_, _) => SetHover(true);
+        _action.MouseLeave += (_, _) => SetHover(UnderPointer());
 
         Controls.Add(_action);
 
@@ -157,16 +161,27 @@ internal sealed class RepoRow : Control
                 ? string.Create(CultureInfo.InvariantCulture, $"{(int)(fraction * 100)}%")
                 : progress.Bytes > 0
                     ? FileChecklist.FormatSize(progress.Bytes)
-                    : "Starting…";
+                    : progress.Source ? "Git…" : "Starting…";
             return;
         }
 
         RepoStatus status = VersionState.StatusOf(Repo);
+        bool releaseDue = status is RepoStatus.Update or RepoStatus.Download;
+
+        // The source code brought with Git comes through this button too, as
+        // the user asked (Refresh only finds out): Download for a first clone,
+        // Update for one behind the site.
+        bool sourceOnly = !releaseDue && SourceSync.Pending(Repo, FullSourceForAll);
 
         _action.Progress = null;
         _action.Enabled = true;
-        _action.Text = status == RepoStatus.Download ? "Download" : "Update";
-        _action.Visible = status is RepoStatus.Update or RepoStatus.Download;
+        _action.Text = releaseDue
+            ? status == RepoStatus.Download ? "Download" : "Update"
+            : Repo.Source is null ? "Download" : "Update";
+        _action.Visible = releaseDue || sourceOnly;
+        _tips.SetToolTip(_action, !sourceOnly ? null
+            : Repo.Source is null ? "Downloads the full source code with Git."
+            : "Updates the full source code with Git: the site has new commits.");
     }
 
     // ---------- layout ----------
@@ -228,15 +243,18 @@ internal sealed class RepoRow : Control
         int pathWidth = DrawLine(g, Repo.Path, SmallFont, Theme.DimText,
             new Rectangle(left, pathTop, Math.Max(0, leftWidth - markSize - Scaled(8)), smallHeight));
 
-        // Red: the last check got no answer. Grey: left out of refresh, which
-        // takes the place of the red one (it is usually why it was ignored).
-        if (Repo.IgnoreOnRefresh || Repo.Error.Length > 0)
+        // Red: the last check got no answer. Grey: not everything is synced —
+        // ignored on refresh, its source code ignored, or files left out of
+        // the clone (see RowMark for which wins).
+        MarkKind kind = RowMark.Of(Repo, FullSourceForAll);
+
+        if (kind != MarkKind.None)
         {
             var mark = new Rectangle(
                 left + pathWidth + Scaled(7), pathTop + ((smallHeight - markSize) / 2) + 1, markSize, markSize);
 
-            DrawMark(g, mark, Repo.IgnoreOnRefresh ? Theme.DimText : Theme.Error);
-            _tipAreas.Add((Rectangle.Inflate(mark, Scaled(5), Scaled(5)), MarkTip(Repo)));
+            DrawMark(g, mark, kind == MarkKind.LeftOut ? Theme.DimText : Theme.Error);
+            _tipAreas.Add((Rectangle.Inflate(mark, Scaled(5), Scaled(5)), RowMark.Tip(Repo, FullSourceForAll)));
         }
 
         // ----- right: version columns -----
@@ -251,7 +269,18 @@ internal sealed class RepoRow : Control
             : "No releases";
 
         DrawColumn(g, 0, "Latest", Repo.Latest, latestEmpty, columnsTop, smallHeight);
-        DrawColumn(g, 1, "Current", Repo.Current, "—", columnsTop, smallHeight);
+        // No release downloaded, but the full source code is there: the
+        // commit of the clone, with the SOURCE tag, as the user asked.
+        if (Repo.Current is null && Repo.Source is { } source && (FullSourceForAll || Repo.FullSource))
+        {
+            string at = source.Branch.Length > 0 ? $"{source.Branch} @ {source.Short}" : source.Short;
+            DrawColumn(g, 1, "Current", source.ToVersion(), "—", columnsTop, smallHeight,
+                $"Full source code, synced with Git: {at}. No release files are downloaded.");
+        }
+        else
+        {
+            DrawColumn(g, 1, "Current", Repo.Current, "—", columnsTop, smallHeight);
+        }
 
         // The column's space is kept on every row so the columns line up, but
         // only a pinned row says "Selected": on the others the label is noise.
@@ -286,7 +315,9 @@ internal sealed class RepoRow : Control
     }
 
     /// <summary>"Latest  2026-11-10" in dim text, then the tag with the SOURCE pill when it is source code.</summary>
-    private void DrawColumn(Graphics g, int index, string label, VersionRef? version, string empty, int top, int lineHeight)
+    /// <param name="pillTip">What the pill's tooltip says, when not the usual for its kind.</param>
+    private void DrawColumn(Graphics g, int index, string label, VersionRef? version, string empty, int top, int lineHeight,
+        string? pillTip = null)
     {
         int x = ColumnLeft(index);
         int width = ColumnWidth;
@@ -315,9 +346,9 @@ internal sealed class RepoRow : Control
         {
             var area = new Rectangle(x + tagWidth + pillGap, valueTop + ((lineHeight - pill.Height) / 2) + 1, pill.Width, pill.Height);
             DrawPill(g, area);
-            _tipAreas.Add((area, version.Kind == VersionKind.Commit
+            _tipAreas.Add((area, pillTip ?? (version.Kind == VersionKind.Commit
                 ? "Source code of the newest commit: this repository has no releases."
-                : "Source code of this release, not files uploaded to it."));
+                : "Source code of this release, not files uploaded to it.")));
         }
     }
 
@@ -348,10 +379,15 @@ internal sealed class RepoRow : Control
         g.SmoothingMode = SmoothingMode.None;
     }
 
-    /// <summary>The hover text of the X: the error, or that the repo is ignored (with its last error, if any).</summary>
-    internal static string MarkTip(Repo repo) => repo.IgnoreOnRefresh
-        ? repo.Error.Length > 0 ? $"Ignored on refresh.\nLast check: {repo.Error}" : "Ignored on refresh."
-        : repo.Error;
+    /// <summary>
+    /// Whether the Files tab's "Download the full source code with Git" is on:
+    /// set by the main window, which reads it when the list loads, rather
+    /// than every row asking the database at every paint.
+    /// </summary>
+    internal static bool FullSourceForAll { get; set; }
+
+    /// <summary>The last source code sync failed, and the repo still downloads its source.</summary>
+    internal static bool SourceFailed(Repo repo) => RowMark.SourceFailed(repo, FullSourceForAll);
 
     /// <summary>The X after the path: red when the last check got no answer, grey when ignored on refresh.</summary>
     private static void DrawMark(Graphics g, Rectangle area, Color color)
@@ -367,12 +403,42 @@ internal sealed class RepoRow : Control
 
     // ---------- mouse ----------
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(Point point);
+
+    /// <summary>Lit up: the list puts out every other row (see <see cref="RepoList"/>).</summary>
+    internal event EventHandler? HoverStarted;
+
+    /// <summary>
+    /// Whether the pointer is over this row or its button — asked of Windows,
+    /// not worked out from the row's rectangle: the right-click menu opens on
+    /// top of the row, so the pointer is "inside" while it is really over the
+    /// menu, and rows stayed lit, several at once, after every menu.
+    /// </summary>
+    private bool UnderPointer()
+    {
+        if (!Visible || !IsHandleCreated)
+        {
+            return false;
+        }
+
+        IntPtr under = WindowFromPoint(Cursor.Position);
+        return under == Handle || (_action.IsHandleCreated && under == _action.Handle);
+    }
+
+    internal void PutOut() => SetHover(false);
+
     private void SetHover(bool hover)
     {
         if (_hover != hover)
         {
             _hover = hover;
             Invalidate();
+
+            if (hover)
+            {
+                HoverStarted?.Invoke(this, EventArgs.Empty);
+            }
         }
     }
 
@@ -386,8 +452,9 @@ internal sealed class RepoRow : Control
     {
         base.OnMouseLeave(e);
 
-        // Still inside when the pointer only moved onto the button.
-        SetHover(ClientRectangle.Contains(PointToClient(Cursor.Position)));
+        // Still lit when the pointer only moved onto the button; not when it
+        // went to the right-click menu that opened over the row.
+        SetHover(UnderPointer());
         ShowTip(string.Empty);
     }
 

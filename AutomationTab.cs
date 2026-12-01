@@ -20,6 +20,7 @@ internal sealed class AutomationTab : UserControl
     private readonly CheckBox _enabled;
     private readonly Label _everyLabel;
     private readonly ComboBox _interval;
+    private readonly CheckBox _checkSource;
     private readonly Label _hint;
     private readonly Label _last;
     private readonly Panel _separator;
@@ -32,6 +33,14 @@ internal sealed class AutomationTab : UserControl
 
     /// <summary>True while the screen fills itself, so it is not taken for user changes.</summary>
     private bool _filling;
+
+    /// <summary>
+    /// Whether the "Every" row is shown. Kept here because _interval.Visible
+    /// cannot say: it reads false while the tab itself is hidden, and Settings
+    /// opens on Filters — the tab was laid out as if the row were hidden, and
+    /// with automatic checking on, the row then sat over the text below it.
+    /// </summary>
+    private bool _intervalShown;
 
     internal AutomationTab()
     {
@@ -62,6 +71,28 @@ internal sealed class AutomationTab : UserControl
         };
         Controls.Add(_interval);
 
+        // The drop down gets its real height only with its window, made when
+        // the tab is first shown — 1 px more than when the tab was laid out
+        // hidden, and what is placed under it followed the old height.
+        _interval.SizeChanged += (_, _) => Arrange();
+
+        // With the period, and like it shown only while checking by itself:
+        // off, a check stays what it always was, the releases only.
+        _checkSource = new CheckBox
+        {
+            Text = "Also check the source code",
+            AutoSize = true,
+            TabIndex = 2
+        };
+        _checkSource.CheckedChanged += (_, _) =>
+        {
+            if (!_filling)
+            {
+                AutoCheck.SetCheckSource(_checkSource.Checked);
+            }
+        };
+        Controls.Add(_checkSource);
+
         _hint = new Label
         {
             AutoSize = false,
@@ -81,7 +112,7 @@ internal sealed class AutomationTab : UserControl
         {
             Text = "Download README.md",
             AutoSize = true,
-            TabIndex = 2
+            TabIndex = 3
         };
         _readme.CheckedChanged += (_, _) =>
         {
@@ -105,7 +136,7 @@ internal sealed class AutomationTab : UserControl
         {
             Text = "Move previous versions to a different folder",
             AutoSize = true,
-            TabIndex = 3
+            TabIndex = 4
         };
         _moveOld.CheckedChanged += (_, _) =>
         {
@@ -134,7 +165,7 @@ internal sealed class AutomationTab : UserControl
         {
             Text = "Check for updates on launch",
             AutoSize = true,
-            TabIndex = 4
+            TabIndex = 5
         };
         _appUpdates.CheckedChanged += (_, _) =>
         {
@@ -169,7 +200,8 @@ internal sealed class AutomationTab : UserControl
         }
 
         _interval.SetBounds(_everyLabel.Right + 8, TopInterval, 180, _interval.Height);
-        int hintTop = _interval.Visible ? _interval.Bottom + 20 : _enabled.Bottom + 14;
+        _checkSource.Location = new Point(Indent, _interval.Bottom + 12);
+        int hintTop = _intervalShown ? _checkSource.Bottom + 20 : _enabled.Bottom + 14;
 
         // Heights measured from the text at this width, so a wrapped line never
         // runs into what follows it.
@@ -197,6 +229,7 @@ internal sealed class AutomationTab : UserControl
         _filling = true;
         _enabled.Checked = settings.Enabled;
         _interval.SelectedIndex = Array.FindIndex(AutoCheck.Intervals, i => i.Minutes == settings.Minutes);
+        _checkSource.Checked = settings.CheckSource;
         _readme.Checked = PreferenceStore.DownloadReadme();
         _moveOld.Checked = PreferenceStore.MoveOldVersions();
         _appUpdates.Checked = AppUpdate.Enabled();
@@ -226,8 +259,10 @@ internal sealed class AutomationTab : UserControl
     /// <summary>The period only appears while automatic checking is on.</summary>
     private void ShowInterval(bool show)
     {
+        _intervalShown = show;
         _everyLabel.Visible = show;
         _interval.Visible = show;
+        _checkSource.Visible = show;
         Arrange();
     }
 

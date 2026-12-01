@@ -15,6 +15,7 @@ internal sealed class SettingsForm : Form
     private readonly FiltersTab _filtersTab;
     private readonly SitesTab _sitesTab;
     private readonly DataTab _dataTab;
+    private readonly FilesTab _filesTab;
 
     /// <summary>Repositories added by imports while the window was open; the main window checks them.</summary>
     internal List<long> ImportedRepoIds { get; } = [];
@@ -24,9 +25,11 @@ internal sealed class SettingsForm : Form
     {
         Text = "Settings";
         ShowIcon = false;
-        // Sized for the Automation tab with automatic checking on, back when
-        // it also held "Show source code": now in Files, which fits too.
-        ClientSize = new Size(600, 536);
+        // Sized for the fullest tab: Files, with a custom download folder
+        // chosen (its button, its path) and the line said after a change.
+        // It took the download folder from Data and gained the source code,
+        // and at the old height that line ran past the bottom.
+        ClientSize = new Size(600, 620);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -43,7 +46,13 @@ internal sealed class SettingsForm : Form
         _filtersTab = new FiltersTab(downloadsRunning);
         _sitesTab = new SitesTab();
 
-        _dataTab = new DataTab(downloadsRunning);
+        _dataTab = new DataTab();
+        _filesTab = new FilesTab(downloadsRunning);
+
+        // One thing at a time: moving the downloads elsewhere while an import
+        // or a file check runs would change what those are looking at.
+        _dataTab.BusyChanged += () => _filesTab.Folder.SetBlocked(_dataTab.Busy);
+        _filesTab.Folder.BusyChanged += () => _dataTab.SetBlocked(_filesTab.Folder.Busy);
 
         // An import can add folders and self-hosted servers, which the other tabs already loaded.
         _dataTab.Imported += result =>
@@ -57,7 +66,7 @@ internal sealed class SettingsForm : Form
         AddTab("Sites", _sitesTab);
         AddTab("Automation", new AutomationTab());
         AddTab("Data", _dataTab);
-        AddTab("Files", new FilesTab());
+        AddTab("Files", _filesTab);
 
         Controls.Add(_tabs);
     }
@@ -71,10 +80,14 @@ internal sealed class SettingsForm : Form
     /// </summary>
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (_dataTab.Busy && e.CloseReason != CloseReason.WindowsShutDown)
+        string? busy = _dataTab.Busy ? _dataTab.BusyWith
+            : _filesTab.Folder.Busy ? DownloadFolderSection.BusyWith
+            : null;
+
+        if (busy is not null && e.CloseReason != CloseReason.WindowsShutDown)
         {
             e.Cancel = true;
-            DarkMessageBox.Show(this, $"{_dataTab.BusyWith} is still running. Settings can be closed when it is done.",
+            DarkMessageBox.Show(this, $"{busy} is still running. Settings can be closed when it is done.",
                 "Settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }

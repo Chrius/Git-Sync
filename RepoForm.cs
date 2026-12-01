@@ -34,6 +34,8 @@ internal sealed class RepoForm : Form
     private readonly CheckBox _keepPrevious;
     private readonly CheckBox _ignoreOnRefresh;
     private readonly CheckBox _ignorePrereleases;
+    private readonly CheckBox _fullSource;
+    private readonly CheckBox _ignoreSource;
     private readonly Panel _keepFrame;
     private readonly TextBox _keepVersions;
     private readonly Label _keepLabel;
@@ -120,8 +122,10 @@ internal sealed class RepoForm : Form
         Text = editing is null ? "Add Repository" : "Edit Repository";
         ShowIcon = false;
         // 26 more for each checkbox under "Keep previous versions": the gap
-        // above the buttons stays the same.
-        ClientSize = new Size(480, 450);
+        // above the buttons stays the same. "Ignore source on refresh" is one
+        // of them only while Settings > Files downloads every repository's source.
+        bool sourceForAll = PreferenceStore.FullSource();
+        ClientSize = new Size(480, sourceForAll ? 502 : 476);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -215,6 +219,42 @@ internal sealed class RepoForm : Form
         };
         Controls.Add(_ignorePrereleases);
 
+        // This repository's full source by Git, when the Files tab's setting is
+        // not on for every one. Ticked without Git, it is refused at once.
+        _fullSource = new CheckBox
+        {
+            Text = "Download the full source code with Git",
+            AutoSize = true,
+            Location = new Point(Edge, _ignorePrereleases.Top + 26),
+            TabIndex = 11
+        };
+        _fullSource.CheckedChanged += (_, _) =>
+        {
+            if (_fullSource.Checked && !_filling && SourceSync.FindGit() is null)
+            {
+                DarkMessageBox.Show(this, SourceSync.NoGitToTick, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _fullSource.Checked = false;
+            }
+        };
+        _tips.SetToolTip(_fullSource,
+            "Clones this repository with Git into a Source folder inside its folder, and updates it with Download / Update. "
+            + "Settings > Files can do it for every repository.");
+        Controls.Add(_fullSource);
+
+        // Out of the Files tab's "every repository": only that setting shows it.
+        _ignoreSource = new CheckBox
+        {
+            Text = "Ignore source on refresh",
+            AutoSize = true,
+            Location = new Point(Edge, _fullSource.Top + 26),
+            TabIndex = 12,
+            Visible = sourceForAll
+        };
+        _tips.SetToolTip(_ignoreSource,
+            "Leaves this repository's full source code out: Refresh does not check it, and Download / Update "
+            + "and Update All do not download it. Its releases are still checked and downloaded.");
+        Controls.Add(_ignoreSource);
+
         // Digits only: typed ones through KeyPress, pasted ones cleaned on TextChanged.
         _keepVersions.KeyPress += (_, e) =>
         {
@@ -234,9 +274,9 @@ internal sealed class RepoForm : Form
             }
         };
 
-        _save = new Button { Text = "Save", Size = new Size(96, 30), TabIndex = 11 };
+        _save = new Button { Text = "Save", Size = new Size(96, 30), TabIndex = 13 };
         _save.Click += Save;
-        _cancel = new Button { Text = "Cancel", Size = new Size(96, 30), TabIndex = 12, DialogResult = DialogResult.Cancel };
+        _cancel = new Button { Text = "Cancel", Size = new Size(96, 30), TabIndex = 14, DialogResult = DialogResult.Cancel };
 
         int buttonsTop = ClientSize.Height - Edge - 30;
         _cancel.Location = new Point(ClientSize.Width - Edge - 96, buttonsTop);
@@ -275,6 +315,12 @@ internal sealed class RepoForm : Form
             _keepVersions.Text = editing.KeepVersions.ToString(System.Globalization.CultureInfo.InvariantCulture);
             _ignoreOnRefresh.Checked = editing.IgnoreOnRefresh;
             _ignorePrereleases.Checked = editing.IgnorePrereleases;
+
+            // Shown as saved, even on a computer without Git (an import from
+            // one that has it): only ticking it anew is refused, and this is
+            // still inside the fill.
+            _fullSource.Checked = editing.FullSource;
+            _ignoreSource.Checked = editing.IgnoreSource;
 
             // Keeps following Name and Repository only if it was never changed
             // by hand ("Name - repo", numbered or not) and nothing is downloaded yet.
@@ -795,6 +841,10 @@ internal sealed class RepoForm : Form
         bool prereleaseRuleChanged = _editing is not null && _editing.IgnorePrereleases != _ignorePrereleases.Checked;
         repo.IgnoreOnRefresh = _ignoreOnRefresh.Checked;
         repo.IgnorePrereleases = _ignorePrereleases.Checked;
+        repo.FullSource = _fullSource.Checked;
+
+        // Kept as it was while hidden: it counts again once the Files tab's setting is back on.
+        repo.IgnoreSource = _ignoreSource.Checked;
 
         try
         {

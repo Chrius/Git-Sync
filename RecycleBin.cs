@@ -54,7 +54,7 @@ internal static class RecycleBin
         }
 
         (int result, bool cancelled) = Run(paths, owner);
-        List<string> left = [.. paths.Where(File.Exists)];
+        List<string> left = [.. paths.Where(Exists)];
 
         if (left.Count == 0)
         {
@@ -72,7 +72,7 @@ internal static class RecycleBin
         {
             (result, cancelled) = Run([path], owner);
 
-            if (File.Exists(path))
+            if (Exists(path))
             {
                 failed.Add((path, cancelled ? "not deleted, as asked" : Describe(result)));
             }
@@ -80,6 +80,9 @@ internal static class RecycleBin
 
         return failed;
     }
+
+    /// <summary>A file, or a folder (a Source clone goes whole).</summary>
+    private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
 
     private static (int Result, bool Cancelled) Run(IReadOnlyList<string> paths, IntPtr owner)
     {

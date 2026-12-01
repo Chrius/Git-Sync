@@ -162,9 +162,12 @@ internal static partial class ReleaseParser
         List<ReleaseFile> sources = SourceFiles(repoPath, sourceZip, sourceTar);
         files.AddRange(LinkedFiles(notes, files, places.ProjectPage, places.UploadsRoot));
 
+        // No file of its own: still marked as source code (the SOURCE tag of
+        // Latest), but its archives stay in Sources. They used to be offered
+        // as the release's file whatever the setting, and the user asked that
+        // only "Show source code with releases" offer a release's source.
         if (files.Count == 0 && sources.Count > 0)
         {
-            files.Add(sources[0]);
             kind = VersionKind.ReleaseSource;
         }
 
@@ -238,7 +241,7 @@ internal static partial class ReleaseParser
     /// address ends with; the size is unknown until it downloads.
     ///
     /// Left out: links that are not files (see <see cref="DownloadTypes"/>),
-    /// the site's own source archives (offered by "Show source code"), and a
+    /// the site's own source archives (offered by "Show source code with releases"), and a
     /// name already uploaded to the release or linked earlier in the text.
     /// </summary>
     internal static List<ReleaseFile> LinkedFiles(string notes, IEnumerable<ReleaseFile> uploaded, string? projectUrl, string? uploadsRoot = null)

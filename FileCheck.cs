@@ -2,21 +2,52 @@ using System.Text.RegularExpressions;
 
 namespace GitSync;
 
-/// <summary>A file recorded for a repository that is no longer on disk.</summary>
-/// <param name="Version">The version it belongs to, as shown on screen.</param>
-/// <param name="Path">Relative to the exe, as recorded.</param>
-internal sealed record MissingFile(long RepoId, string RepoName, string Version, string Path);
+/// <summary>A file recorded for a repository that is no longer on disk, or its source code clone.</summary>
+/// <param name="Version">The version it belongs to, as shown on screen; for a clone, its branch and commit.</param>
+/// <param name="Path">Relative to the exe, as recorded; for a clone, its Source folder.</param>
+/// <param name="IsClone">The full source code's clone, not a file.</param>
+internal sealed record MissingFile(long RepoId, string RepoName, string Version, string Path, bool IsClone = false)
+{
+    public string Text => IsClone
+        ? $"{RepoName} source code ({Version}): {Path}{System.IO.Path.DirectorySeparatorChar}"
+        : $"{RepoName}{(Version.Length > 0 ? " " + Version : string.Empty)}: {Path}";
+}
 
 /// <summary>What "Check Files" found.</summary>
 /// <param name="Checked">Files recorded for the repositories, current and kept versions.</param>
-/// <param name="Missing">Recorded files that are no longer on disk.</param>
+/// <param name="Missing">Recorded files that are no longer on disk, and source code folders whose clone is gone.</param>
 /// <param name="Loose">Files and folders in the download folder that belong to no repository, full paths, in folder order.</param>
 /// <param name="Adopted">Earlier downloads found in repository folders and recorded now.</param>
 /// <param name="RootMissing">
 /// The download folder itself is not there (a custom one on a drive that is
 /// not connected): nothing was checked, rather than every file reported missing.
 /// </param>
-internal sealed record FileCheckResult(int Checked, List<MissingFile> Missing, List<string> Loose, int Adopted, bool RootMissing = false);
+/// <param name="Clones">Source code folders recorded (the full source code, cloned with Git).</param>
+internal sealed record FileCheckResult(
+    int Checked, List<MissingFile> Missing, List<string> Loose, int Adopted, bool RootMissing = false, int Clones = 0)
+{
+    public int MissingFiles => Missing.Count(m => !m.IsClone);
+
+    public int MissingClones => Missing.Count(m => m.IsClone);
+
+    /// <summary>"120 recorded files", and the source code folders when there are any: what was checked.</summary>
+    public string CheckedText => (Checked, Clones) switch
+    {
+        (var files, 0) => FileCheck.Count(files, "recorded file", "recorded files"),
+        (0, var clones) => FileCheck.Count(clones, "source code folder", "source code folders"),
+        var (files, clones) =>
+            $"{FileCheck.Count(files, "recorded file", "recorded files")} and {FileCheck.Count(clones, "source code folder", "source code folders")}"
+    };
+
+    /// <summary>"2 missing files", "1 missing source code folder", or both: no "0 missing files and…".</summary>
+    public string MissingText => (MissingFiles, MissingClones) switch
+    {
+        (var files, 0) => FileCheck.Count(files, "missing file", "missing files"),
+        (0, var clones) => FileCheck.Count(clones, "missing source code folder", "missing source code folders"),
+        var (files, clones) =>
+            $"{FileCheck.Count(files, "missing file", "missing files")} and {FileCheck.Count(clones, "missing source code folder", "missing source code folders")}"
+    };
+}
 
 /// <summary>
 /// Settings → Data → Check Files: whether the files recorded for every
@@ -48,7 +79,8 @@ internal static partial class FileCheck
         List<Repo> repos = RepoStore.List();
 
         // "Forget Missing Files" after a check like that would wipe every record.
-        if (!Directory.Exists(DownloadRoot.Current) && repos.Any(r => r.CurrentFiles.Count > 0 || RepoStore.PreviousVersions(r.Id).Count > 0))
+        if (!Directory.Exists(DownloadRoot.Current)
+            && repos.Any(r => r.CurrentFiles.Count > 0 || r.Source is not null || RepoStore.PreviousVersions(r.Id).Count > 0))
         {
             return new FileCheckResult(0, [], [], 0, RootMissing: true);
         }
@@ -60,6 +92,7 @@ internal static partial class FileCheck
         var missing = new List<MissingFile>();
         var recorded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int count = 0;
+        int clones = 0;
 
         foreach (Repo repo in repos)
         {
@@ -84,10 +117,30 @@ internal static partial class FileCheck
             {
                 Look(kept.Version.DisplayTag, kept.Files);
             }
+
+            // The clone is recorded apart from the files: a deleted Source
+            // folder left the row showing its commit, up to date, with
+            // nothing to download it again.
+            if (repo.Source is { } source)
+            {
+                clones++;
+                string folder = DownloadPaths.FullFolder(DownloadPaths.RepoFolder(repo, filters));
+
+                if (!SourceSync.CloneThere(folder))
+                {
+                    string version = source.Branch.Length > 0 ? $"{source.Branch} @ {source.Short}" : source.Short;
+                    missing.Add(new MissingFile(repo.Id, repo.Name, version,
+                        DownloadPaths.ToRelative(Path.Combine(folder, SourceSync.FolderName)), IsClone: true));
+                }
+            }
         }
 
-        return new FileCheckResult(count, missing, FindLoose(repos, filters, recorded), adopted);
+        return new FileCheckResult(count, missing, FindLoose(repos, filters, recorded), adopted, Clones: clones);
     }
+
+    /// <summary>"1 file", "1,368 files".</summary>
+    internal static string Count(int count, string one, string many) =>
+        count.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " " + (count == 1 ? one : many);
 
     /// <summary>
     /// Everything in the download folder outside every repository's folder that is not a
@@ -315,6 +368,8 @@ internal static partial class FileCheck
     /// "Forget Missing Files": the records stop listing files that are gone.
     /// A kept version left with none is forgotten. Current stays as it is —
     /// the version is still the one last downloaded, even without its files.
+    /// A clone that is gone is forgotten whole: the repository counts as never
+    /// cloned, so Download / Update brings its source code again.
     /// </summary>
     internal static void ForgetMissing(IEnumerable<MissingFile> missing)
     {
@@ -325,7 +380,14 @@ internal static partial class FileCheck
                 continue;
             }
 
-            var gone = new HashSet<string>(repoMissing.Select(m => m.Path), StringComparer.OrdinalIgnoreCase);
+            // Only if still gone: a clone put back meanwhile stays recorded.
+            if (repoMissing.FirstOrDefault(m => m.IsClone) is { } clone
+                && !SourceSync.CloneThere(Path.GetDirectoryName(DownloadPaths.ToAbsolute(clone.Path))!))
+            {
+                RepoStore.SetSource(repo.Id, null, string.Empty);
+            }
+
+            var gone = new HashSet<string>(repoMissing.Where(m => !m.IsClone).Select(m => m.Path), StringComparer.OrdinalIgnoreCase);
 
             // Only what is still missing now: a file put back meanwhile stays recorded.
             bool Keep(string file) => !gone.Contains(file) || File.Exists(DownloadPaths.ToAbsolute(file));

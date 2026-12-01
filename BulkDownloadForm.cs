@@ -643,7 +643,8 @@ internal sealed class BulkDownloadForm : Form
 
         if (group.Files.Count == 0)
         {
-            parts.Add("no files");
+            // Its source is offered only with "Show source code with releases".
+            parts.Add(release.OnlySource ? "source code only" : "no files");
         }
 
         return string.Join("    ", parts);

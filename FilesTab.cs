@@ -4,16 +4,19 @@ using System.Windows.Forms;
 namespace GitSync;
 
 /// <summary>
-/// "Files" tab: which files of a release are offered when choosing what to
-/// download. Names to hide (see <see cref="FileFilters"/>), in one box with
-/// one pattern per line — quick to type several, and to paste a list into —
-/// and whether the source archives are listed too. Saved as it changes, like
-/// the other tabs; the next download or Update All window uses it.
+/// "Files" tab: what a download brings and where it goes.
+/// - Names of files to hide (see <see cref="FileFilters"/>), one pattern per
+///   line in one box: quick to type several, and to paste a list into.
+/// - "Show source code with releases": a release's own source archives.
+/// - "Download the full source code with Git": each repository cloned into a
+///   Source folder of its own and kept up to date (see <see cref="SourceSync"/>).
+/// - Where downloads go (<see cref="DownloadFolderSection"/>, moved here from Data).
+/// Saved as it changes, like the other tabs; the next download uses it.
 /// </summary>
 internal sealed class FilesTab : UserControl
 {
     private const int BoxTop = 28;
-    private const int BoxHeight = 200;
+    private const int BoxHeight = 120;
     private const int Indent = 20;
 
     private readonly Panel _frame;
@@ -22,8 +25,18 @@ internal sealed class FilesTab : UserControl
     private readonly Panel _separator;
     private readonly CheckBox _showSource;
     private readonly Label _sourceHint;
+    private readonly CheckBox _fullSource;
+    private readonly Label _fullSourceHint;
+    private readonly Panel _folderSeparator;
 
-    internal FilesTab()
+    /// <summary>True while a checkbox is set by code, so it is not taken for a click.</summary>
+    private bool _filling;
+
+    /// <summary>Where downloads go; Settings watches it, as it moves every download.</summary>
+    internal DownloadFolderSection Folder { get; }
+
+    /// <param name="downloadsRunning">Whether the main window is downloading: the download folder cannot change meanwhile.</param>
+    internal FilesTab(Func<bool> downloadsRunning)
     {
         // Held until everything exists: adding the first label lays the tab
         // out, and OnLayout reached the box before it was made (a crash on
@@ -56,26 +69,17 @@ internal sealed class FilesTab : UserControl
         _frame.Controls.Add(_patterns);
         Controls.Add(_frame);
 
-        _hint = new Label
-        {
-            AutoSize = false,
-            ForeColor = Theme.DimText,
-            Text = "One pattern per line. * stands for any text and ? for any one character, matched against "
-                 + "the whole file name, in any case: *.tar.gz hides every .tar.gz file, *-linux-* every file "
-                 + "with \"-linux-\" in its name.\n\n"
-                 + "Matching files are hidden when choosing what to download or update; "
-                 + "\"Show All Files\" in those windows shows them for that time."
-        };
-        Controls.Add(_hint);
+        // Shorter than it was: the tab now also holds the source code and the
+        // download folder, and the window should not grow more than needed.
+        _hint = Hint("One pattern per line: * is any text and ? any one character, matched against the whole "
+                   + "file name in any case (*.tar.gz, *-linux-*). Matching files are hidden in the download "
+                   + "windows until \"Show All Files\".");
 
-        // Moved here from the Automation tab: like the ignored files, it
-        // decides what the download windows list.
-        _separator = new Panel { BackColor = Theme.Separator, Height = 1 };
-        Controls.Add(_separator);
+        _separator = Separator();
 
         _showSource = new CheckBox
         {
-            Text = "Show source code when downloading",
+            Text = "Show source code with releases",
             AutoSize = true,
             TabIndex = 1,
             Checked = PreferenceStore.ShowSource()
@@ -83,17 +87,68 @@ internal sealed class FilesTab : UserControl
         _showSource.CheckedChanged += (_, _) => PreferenceStore.SetShowSource(_showSource.Checked);
         Controls.Add(_showSource);
 
-        _sourceHint = new Label
+        _sourceHint = Hint("Lists the Source code (zip) and Source code (tar.gz) of each release with its "
+                         + "other files, so they can be downloaded too. When off, a release's source code is "
+                         + "never offered, not even for a release with no other files.");
+
+        _fullSource = new CheckBox
         {
-            AutoSize = false,
-            ForeColor = Theme.DimText,
-            Text = "Lists the Source code (zip) and Source code (tar.gz) of a release with its "
-                 + "other files, so they can be downloaded too. When off, only a release with no "
-                 + "files of its own offers its source, as a zip."
+            Text = "Download the full source code with Git",
+            AutoSize = true,
+            TabIndex = 2,
+            Checked = PreferenceStore.FullSource()
         };
-        Controls.Add(_sourceHint);
+        _fullSource.CheckedChanged += (_, _) => FullSourceToggled();
+        Controls.Add(_fullSource);
+
+        _fullSourceHint = Hint("Clones every repository with Git into a Source folder inside its own folder, and "
+                             + "updates it with Download / Update and Update All instead of downloading it again; "
+                             + "Refresh checks for new commits. A repository can also have it alone, in its Edit "
+                             + "window. Needs Git (git-scm.com).");
+
+        _folderSeparator = Separator();
+
+        Folder = new DownloadFolderSection(downloadsRunning, firstTabIndex: 3);
+        Controls.Add(Folder);
 
         ResumeLayout(performLayout: true);
+    }
+
+    private Label Hint(string text)
+    {
+        var label = new Label { AutoSize = false, ForeColor = Theme.DimText, Text = text };
+        Controls.Add(label);
+        return label;
+    }
+
+    private Panel Separator()
+    {
+        var line = new Panel { BackColor = Theme.Separator, Height = 1 };
+        Controls.Add(line);
+        return line;
+    }
+
+    /// <summary>
+    /// Ticked on a computer without Git, it would only fail at every Refresh:
+    /// refused at once, with where to get Git.
+    /// </summary>
+    private void FullSourceToggled()
+    {
+        if (_filling)
+        {
+            return;
+        }
+
+        if (_fullSource.Checked && SourceSync.FindGit() is null)
+        {
+            DarkMessageBox.Show(this, SourceSync.NoGitToTick, "Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _filling = true;
+            _fullSource.Checked = false;
+            _filling = false;
+            return;
+        }
+
+        PreferenceStore.SetFullSource(_fullSource.Checked);
     }
 
     /// <summary>
@@ -106,11 +161,20 @@ internal sealed class FilesTab : UserControl
 
         int width = ClientSize.Width;
 
+        if (width <= 100)
+        {
+            return;
+        }
+
         _frame.SetBounds(0, BoxTop, width, BoxHeight);
         _hint.SetBounds(0, _frame.Bottom + 10, width, TextHeight(_hint, width));
         _separator.SetBounds(0, _hint.Bottom + 14, width, 1);
         _showSource.Location = new Point(0, _separator.Bottom + 16);
         _sourceHint.SetBounds(Indent, _showSource.Bottom + 6, width - Indent, TextHeight(_sourceHint, width - Indent));
+        _fullSource.Location = new Point(0, _sourceHint.Bottom + 16);
+        _fullSourceHint.SetBounds(Indent, _fullSource.Bottom + 6, width - Indent, TextHeight(_fullSourceHint, width - Indent));
+        _folderSeparator.SetBounds(0, _fullSourceHint.Bottom + 14, width, 1);
+        Folder.SetBounds(0, _folderSeparator.Bottom + 16, width, Folder.HeightFor(width));
     }
 
     private static int TextHeight(Label label, int width) =>

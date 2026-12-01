@@ -17,7 +17,9 @@ internal static class RepoStore
         LatestTag, LatestDate, LatestKind,
         CurrentTag, CurrentDate, CurrentKind,
         SelectedTag, SelectedDate, SelectedKind,
-        CurrentFiles, Error, CheckedAt, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases
+        CurrentFiles, Error, CheckedAt, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases,
+        FullSource, SourceCommit, SourceDate, SourceBranch, SourceError, SourceLatest, IgnoreSource, SourceLeftOut,
+        SourceUnpinned
         """;
 
     internal static List<Repo> List()
@@ -65,7 +67,13 @@ internal static class RepoStore
         KeepPrevious = reader.GetInt64(18) != 0,
         KeepVersions = reader.GetInt32(19),
         IgnoreOnRefresh = reader.GetInt64(20) != 0,
-        IgnorePrereleases = reader.GetInt64(21) != 0
+        IgnorePrereleases = reader.GetInt64(21) != 0,
+        FullSource = reader.GetInt64(22) != 0,
+        Source = reader.IsDBNull(23) ? null
+            : new SourceState(reader.GetString(23), Database.ReadDate(reader, 24), reader.GetString(25), reader.GetString(29), reader.GetString(30)),
+        SourceError = reader.GetString(26),
+        SourceLatest = reader.IsDBNull(27) ? null : reader.GetString(27),
+        IgnoreSource = reader.GetInt64(28) != 0
     };
 
     /// <summary>Tag, date and kind live in three consecutive columns.</summary>
@@ -101,15 +109,15 @@ internal static class RepoStore
 
         command.CommandText = repo.Id == 0
             ? """
-              INSERT INTO Repos (Name, SiteId, Path, Folder, FilterId, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases)
-              VALUES ($name, $site, $path, $folder, $filter, $keep, $versions, $ignore, $stableOnly);
+              INSERT INTO Repos (Name, SiteId, Path, Folder, FilterId, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases, FullSource, IgnoreSource)
+              VALUES ($name, $site, $path, $folder, $filter, $keep, $versions, $ignore, $stableOnly, $fullSource, $ignoreSource);
               SELECT last_insert_rowid();
               """
             : """
               UPDATE Repos SET Name = $name, SiteId = $site, Path = $path,
                                Folder = $folder, FilterId = $filter, KeepPrevious = $keep,
                                KeepVersions = $versions, IgnoreOnRefresh = $ignore,
-                               IgnorePrereleases = $stableOnly
+                               IgnorePrereleases = $stableOnly, FullSource = $fullSource, IgnoreSource = $ignoreSource
                WHERE Id = $id;
               SELECT $id;
               """;
@@ -123,6 +131,8 @@ internal static class RepoStore
         command.Parameters.AddWithValue("$keep", repo.KeepPrevious ? 1 : 0);
         command.Parameters.AddWithValue("$versions", Math.Max(0, repo.KeepVersions));
         command.Parameters.AddWithValue("$ignore", repo.IgnoreOnRefresh ? 1 : 0);
+        command.Parameters.AddWithValue("$fullSource", repo.FullSource ? 1 : 0);
+        command.Parameters.AddWithValue("$ignoreSource", repo.IgnoreSource ? 1 : 0);
         command.Parameters.AddWithValue("$stableOnly", repo.IgnorePrereleases ? 1 : 0);
 
         repo.Id = Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
@@ -178,6 +188,47 @@ internal static class RepoStore
         command.Parameters.AddWithValue("$id", id);
         command.Parameters.AddWithValue("$error", error);
         command.Parameters.AddWithValue("$checked", Database.DateValue(checkedAt));
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// After a source sync: the commit the clone is at (null when there is no
+    /// clone) and the error, if any. A failed update keeps the commit the
+    /// clone still has, so the row goes on showing it, with the red X. One
+    /// that worked has just brought what the site has: that commit is also
+    /// the newest known, or a check made a moment before would say "behind".
+    /// </summary>
+    internal static void SetSource(long id, SourceState? source, string error)
+    {
+        using SqliteConnection connection = Database.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE Repos SET SourceCommit = $commit, SourceDate = $date, SourceBranch = $branch, SourceError = $error,
+                             SourceLeftOut = $leftOut, SourceUnpinned = $unpinned,
+                             SourceLatest = CASE WHEN $error = '' AND $commit IS NOT NULL THEN $commit ELSE SourceLatest END
+             WHERE Id = $id
+            """;
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$commit", (object?)source?.Commit ?? DBNull.Value);
+        command.Parameters.AddWithValue("$date", Database.DateValue(source?.Date));
+        command.Parameters.AddWithValue("$branch", source?.Branch ?? string.Empty);
+        command.Parameters.AddWithValue("$leftOut", source?.LeftOut ?? string.Empty);
+        command.Parameters.AddWithValue("$unpinned", source?.Unpinned ?? string.Empty);
+        command.Parameters.AddWithValue("$error", error);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>After a source check: the commit the site's branch is at (null when the check failed) and why it failed.</summary>
+    internal static void SetSourceLatest(long id, string? latest, string error)
+    {
+        using SqliteConnection connection = Database.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE Repos SET SourceLatest = COALESCE($latest, SourceLatest), SourceError = $error WHERE Id = $id
+            """;
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$latest", (object?)latest ?? DBNull.Value);
+        command.Parameters.AddWithValue("$error", error);
         command.ExecuteNonQuery();
     }
 

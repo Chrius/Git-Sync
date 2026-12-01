@@ -26,12 +26,25 @@ internal static class RepoRemoval
     internal static List<string> RecordedFiles(Repo repo) =>
         [.. repo.CurrentFiles, .. RepoStore.PreviousVersions(repo.Id).SelectMany(v => v.Files)];
 
-    /// <summary>Whether any recorded file is still on disk — the files question is asked only then.</summary>
-    internal static bool HasDownloads(Repo repo) =>
-        RecordedFiles(repo).Any(f => File.Exists(DownloadPaths.ToAbsolute(f)));
+    /// <summary>
+    /// Whether any recorded file is still on disk, or the Source clone of the
+    /// full source code — the files question is asked only then.
+    /// </summary>
+    internal static bool HasDownloads(Repo repo, IReadOnlyList<FilterFolder> filters) =>
+        RecordedFiles(repo).Any(f => File.Exists(DownloadPaths.ToAbsolute(f)))
+        || SourceFolders(repo, filters).Count > 0;
+
+    /// <summary>The repo's Source clone, and one cut off half-made, as they are on disk.</summary>
+    private static List<string> SourceFolders(Repo repo, IReadOnlyList<FilterFolder> filters)
+    {
+        string folder = DownloadPaths.FullFolder(DownloadPaths.RepoFolder(repo, filters));
+        return [.. new[] { SourceSync.FolderName, SourceSync.FolderName + ".part" }
+            .Select(name => Path.Combine(folder, name))
+            .Where(Directory.Exists)];
+    }
 
     /// <summary>
-    /// Sends the recorded files of these repos to the Recycle Bin, then removes
+    /// Sends the recorded files of these repos, and their Source clones, to the Recycle Bin, then removes
     /// each repo folder left with nothing else in it, and the folders of the
     /// tree above it left empty. Call it before the repos leave the database:
     /// the records are what says which files are theirs.
@@ -70,6 +83,24 @@ internal static class RepoRemoval
                 {
                     owners.TryAdd(Path.GetFullPath(full), repo.Name);
                 }
+            }
+
+            // The clone goes whole: it is Git-Sync's own, every file of it.
+            // Git's read-only mark comes off first — the Recycle Bin would
+            // otherwise ask about each such file.
+            foreach (string clone in SourceFolders(repo, filters))
+            {
+                try
+                {
+                    FolderTransfer.ClearReadOnly(clone);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    result.Warnings.Add($"{repo.Name}: {Path.GetFileName(clone)}: {error.Message}");
+                    continue;
+                }
+
+                owners.TryAdd(Path.GetFullPath(clone), repo.Name);
             }
         }
 

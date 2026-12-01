@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -16,6 +18,14 @@ internal static class Tests
 
     private static int Main(string[] args)
     {
+        // "--clone github.com owner/repo <folder>": the app's own clone of one
+        // repository's full source code, nothing else — to look into a report
+        // about one repository (a submodule failing) without the window.
+        if (args.Length == 4 && args[0] == "--clone")
+        {
+            return CloneOne(args[1], args[2], args[3]).GetAwaiter().GetResult();
+        }
+
         PrepareCleanDatabase();
 
         TestAddressParsing();
@@ -47,6 +57,14 @@ internal static class Tests
         TestDownloadSequence();
         TestBulkDownload();
         TestRepoRemoval();
+        TestFullSource();
+        TestRemovalWithSource();
+        TestFileCheckClones();
+        TestLongPathClone();
+        TestShallowSubmodules();
+        TestGoneSubmoduleCommit();
+        TestUnfitNames();
+        TestLeftOutClone();
         TestDownloadQueue();
         TestFileCheck();
         TestDownloadRoot();
@@ -73,6 +91,32 @@ internal static class Tests
             : $"FAILED: {_failures} of {_total} checks.");
 
         return _failures == 0 ? 0 : 1;
+    }
+
+    private static async Task<int> CloneOne(string host, string path, string folder)
+    {
+        ApiType type = host switch
+        {
+            "gitlab.com" => ApiType.GitLab,
+            "codeberg.org" => ApiType.Gitea,
+            _ => ApiType.GitHub
+        };
+
+        var site = new Site { Host = host, Type = type };
+        var repo = new Repo { Name = path, Path = path };
+        var progress = new Progress<double>(f => Console.Write($"\r  {f:P0}   "));
+        var watch = Stopwatch.StartNew();
+
+        SourceResult result = await SourceSync.SyncAsync(site, repo, folder, progress, CancellationToken.None);
+        Console.WriteLine();
+        Console.WriteLine($"{result.Outcome} in {watch.Elapsed:mm\\:ss}: {result.State?.Branch} @ {result.State?.Short}");
+
+        if (result.Error.Length > 0)
+        {
+            Console.WriteLine("error: " + result.Error);
+        }
+
+        return result.Outcome is SourceOutcome.Cloned or SourceOutcome.Updated or SourceOutcome.UpToDate ? 0 : 1;
     }
 
     // ---------- infrastructure ----------
@@ -461,11 +505,14 @@ internal static class Tests
 
         Release source = list[3];
         Check("no files -> source", VersionKind.ReleaseSource, source.Kind);
-        Check("source file name", "r-source.zip", source.Files.Single().Name);
-        Check("source address", "https://api.github.com/repos/o/r/zipball/v1.3.0", source.Files.Single().Url);
-        Check("source file is marked as source", true, source.Files.Single().IsSource);
+        Check("no files of its own: no zip put in their place any more", 0, source.Files.Count);
+        Check("its archives: zip and tar.gz", "r-source.zip|r-source.tar.gz", string.Join("|", source.Sources.Select(f => f.Name)));
+        Check("source address", "https://api.github.com/repos/o/r/zipball/v1.3.0", source.Sources[0].Url);
+        Check("source file is marked as source", true, source.Sources[0].IsSource);
+        Check("only its source: said so", true, source.OnlySource);
+        Check("a release with files of its own: not only source", false, v14.OnlySource);
 
-        // ----- "Show source code when downloading" -----
+        // ----- "Show source code with releases" -----
 
         Check("release files are not source", false, v14.Files.Any(f => f.IsSource));
         Check("archives of a release with files", "r-source.zip|r-source.tar.gz", string.Join("|", v14.Sources.Select(f => f.Name)));
@@ -476,7 +523,7 @@ internal static class Tests
         Check("setting on: release files, then zip and tar.gz",
             "app-v1.4.0-win64.zip|app-v1.4.0-linux.tar.gz|r-source.zip|r-source.tar.gz",
             string.Join("|", v14.Offered(true).Select(f => f.Name)));
-        Check("setting off, no files: the zip alone", "r-source.zip", string.Join("|", source.Offered(false).Select(f => f.Name)));
+        Check("setting off, no files: nothing offered (no zip of its source)", "", string.Join("|", source.Offered(false).Select(f => f.Name)));
         Check("setting on, no files: zip and tar.gz, once each", "r-source.zip|r-source.tar.gz",
             string.Join("|", source.Offered(true).Select(f => f.Name)));
         Check("pre-release without tarball_url: zip only", "r-source.zip", string.Join("|", list[0].Offered(true).Where(f => f.IsSource).Select(f => f.Name)));
@@ -513,8 +560,9 @@ internal static class Tests
         Check("page", "https://gitlab.com/g/s/p/-/releases/v3.1", list[0].PageUrl);
         Check("released_at", new DateTimeOffset(2026, 11, 5, 8, 0, 0, TimeSpan.Zero), list[0].Date);
         Check("no links -> source", VersionKind.ReleaseSource, list[1].Kind);
-        Check("zip source chosen", "https://gitlab.com/g/s/p/-/archive/v3.0/p-v3.0.zip", list[1].Files.Single().Url);
-        Check("source file name", "p-source.zip", list[1].Files.Single().Name);
+        Check("no links: no file of its own", 0, list[1].Files.Count);
+        Check("zip source kept", "https://gitlab.com/g/s/p/-/archive/v3.0/p-v3.0.zip", list[1].Sources.Single().Url);
+        Check("source file name", "p-source.zip", list[1].Sources.Single().Name);
 
         Check("only zip and tar.gz of GitLab's four formats", "p-source.zip|p-source.tar.gz",
             string.Join("|", list[0].Sources.Select(f => f.Name)));
@@ -548,6 +596,8 @@ internal static class Tests
         const string single ="""{"tag_name":"v1","assets":[],"zipball_url":"https://codeberg.org/o/r/archive/v1.zip","published_at":"2026-01-01T00:00:00Z"}""";
         Release one = ReleaseParser.ParseSingle(ApiType.Gitea, single, "o/r");
         Check("single release source", VersionKind.ReleaseSource, one.Kind);
+        Check("single release source: offered only with the setting", "|r-source.zip",
+            string.Join("|", one.Offered(false).Select(f => f.Name)) + "|" + string.Join("|", one.Offered(true).Select(f => f.Name)));
     }
 
     private static void TestPickLatest()
@@ -2345,7 +2395,7 @@ internal static class Tests
         RepoStore.SetCurrent(clean.Id, release, clean.CurrentFiles,
             [new PreviousVersion(new VersionRef("v1", null, VersionKind.Release), [DownloadPaths.ToRelative(cleanOld)])]);
         clean = RepoStore.Get(clean.Id)!;
-        Check("files recorded and on disk: has downloads", true, RepoRemoval.HasDownloads(clean));
+        Check("files recorded and on disk: has downloads", true, RepoRemoval.HasDownloads(clean, filters));
 
         // The user's own file beside the download: the folder stays, with it.
         Repo mine = Make("Mine", "Mine", pc, "tool (v2).zip");
@@ -2357,10 +2407,10 @@ internal static class Tests
         Directory.CreateDirectory(Path.Combine(FolderOf(inner), "Old"));
 
         Repo empty = Make("Empty", "Empty", pc);
-        Check("nothing downloaded: no downloads", false, RepoRemoval.HasDownloads(empty));
+        Check("nothing downloaded: no downloads", false, RepoRemoval.HasDownloads(empty, filters));
         Repo gone = Make("Gone", "Gone", pc, "gone (v2).zip");
         File.Delete(DownloadPaths.ToAbsolute(gone.CurrentFiles[0]));
-        Check("recorded but deleted by hand: no downloads", false, RepoRemoval.HasDownloads(gone));
+        Check("recorded but deleted by hand: no downloads", false, RepoRemoval.HasDownloads(gone, filters));
 
         RemovalResult result = RepoRemoval.DeleteDownloads([clean, mine, outer], filters, recycle: Recycle);
         Check("no warnings", 0, result.Warnings.Count);
@@ -2421,6 +2471,1039 @@ internal static class Tests
         Directory.Delete(bin, recursive: true);
     }
 
+
+    /// <summary>
+    /// The full source code with Git: who gets it, what Git is told and how
+    /// its answers read, the Refresh menu, and how the rest of the app treats
+    /// the Source folder. Cloning itself is in the online tests.
+    /// </summary>
+    private static void TestFullSource()
+    {
+        Section("Full source code with Git");
+
+        Check("clone address, GitHub", "https://github.com/o/r.git", SourceSync.CloneUrl(SiteOf("github.com"), "o/r"));
+        Check("clone address, GitLab subgroups", "https://gitlab.com/g/s/p.git", SourceSync.CloneUrl(SiteOf("gitlab.com"), "g/s/p"));
+        Check("clone address, Codeberg", "https://codeberg.org/o/r.git", SourceSync.CloneUrl(SiteOf("codeberg.org"), "o/r"));
+        Check("clone address, a server without TLS", "http://192.168.0.5:3000/o/r.git",
+            SourceSync.CloneUrl(SiteOf("http://192.168.0.5:3000"), "o/r"));
+
+        var plain = new Repo { Path = "o/r" };
+        var own = new Repo { Path = "o/r", FullSource = true };
+        var ignored = new Repo { Path = "o/r", FullSource = true, IgnoreOnRefresh = true };
+        Check("neither setting: no source", false, SourceSync.Wanted(plain, everyRepo: false));
+        Check("the Files tab's setting: every repo", true, SourceSync.Wanted(plain, everyRepo: true));
+        Check("its own setting alone", true, SourceSync.Wanted(own, everyRepo: false));
+        Check("ignored on refresh: never", false, SourceSync.Wanted(ignored, everyRepo: true));
+
+        // "Ignore source on refresh": out of the Files tab's "every repository", which alone shows it.
+        var outOfAll = new Repo { Path = "o/r", IgnoreSource = true };
+        var outButOwn = new Repo { Path = "o/r", FullSource = true, IgnoreSource = true };
+        Check("ignore source, every repository on: no source", false, SourceSync.Wanted(outOfAll, everyRepo: true));
+        Check("... even with its own setting ticked", false, SourceSync.Wanted(outButOwn, everyRepo: true));
+        Check("every repository off (the box hidden): its own setting decides", true, SourceSync.Wanted(outButOwn, everyRepo: false));
+        Check("... and without it, none", false, SourceSync.Wanted(outOfAll, everyRepo: false));
+
+        // ----- the X after the path -----
+
+        Check("mark: nothing to say", MarkKind.None, RowMark.Of(plain, everyRepo: true));
+        Check("mark: source ignored, every repository on: grey", MarkKind.LeftOut, RowMark.Of(outOfAll, everyRepo: true));
+        Check("... and the tip says only its releases are synced",
+            "Source code ignored on refresh: only the releases are checked and downloaded.", RowMark.Tip(outOfAll, everyRepo: true));
+        Check("mark: every repository off, the box hidden: none", MarkKind.None, RowMark.Of(outOfAll, everyRepo: false));
+        Check("... nor with its own setting ticked", MarkKind.None, RowMark.Of(outButOwn, everyRepo: false));
+
+        var outFailing = new Repo { Path = "o/r", IgnoreSource = true, Error = "Not found." };
+        Check("mark: source ignored and the releases failing: red", MarkKind.Failed, RowMark.Of(outFailing, everyRepo: true));
+        Check("... and the tip says both", "Not found.\nSource code ignored on refresh: only the releases are checked and downloaded.",
+            RowMark.Tip(outFailing, everyRepo: true));
+
+        var outOldError = new Repo { Path = "o/r", IgnoreSource = true, SourceError = "Old clone error." };
+        Check("mark: an old source error of an ignored source: grey, not red", MarkKind.LeftOut, RowMark.Of(outOldError, everyRepo: true));
+        Check("... the error not in the tip", "Source code ignored on refresh: only the releases are checked and downloaded.",
+            RowMark.Tip(outOldError, everyRepo: true));
+
+        var allIgnored = new Repo { Path = "o/r", IgnoreSource = true, IgnoreOnRefresh = true };
+        Check("mark: ignored on refresh as well: grey", MarkKind.LeftOut, RowMark.Of(allIgnored, everyRepo: true));
+        Check("... said once, for all of it", "Ignored on refresh.", RowMark.Tip(allIgnored, everyRepo: true));
+
+        var sourceFailing = new Repo { Path = "o/r", SourceError = "Clone failed." };
+        Check("mark: the source failing: red", MarkKind.Failed, RowMark.Of(sourceFailing, everyRepo: true));
+        Check("... with its error", "Source code: Clone failed.", RowMark.Tip(sourceFailing, everyRepo: true));
+        Check("... not when the source is not wanted", MarkKind.None, RowMark.Of(sourceFailing, everyRepo: false));
+        Check("mark: ignored on refresh alone: grey", MarkKind.LeftOut, RowMark.Of(ignored, everyRepo: false));
+        Check("mark: the releases failing: red", MarkKind.Failed, RowMark.Of(new Repo { Path = "o/r", Error = "Not found." }, everyRepo: false));
+
+        // Files the clone left out, their names not allowed on Windows.
+        Repo LeftOutRepo(bool fullSource = true, string sourceError = "") => new()
+        {
+            Path = "o/r", FullSource = fullSource, SourceError = sourceError,
+            Source = new SourceState("abc", null, "main", "src/lib/parts*.cpp")
+        };
+        Check("mark: a file left out of the clone: grey", MarkKind.LeftOut, RowMark.Of(LeftOutRepo(), everyRepo: false));
+        Check("... the tip names it", "Source code: 1 file left out, as Windows does not allow its name:\nsrc/lib/parts*.cpp",
+            RowMark.Tip(LeftOutRepo(), everyRepo: false));
+        Check("... none once the source is not wanted", MarkKind.None, RowMark.Of(LeftOutRepo(fullSource: false), everyRepo: false));
+        Check("... red over it when its sync fails", "Failed|Source code: Clone failed.\nSource code: 1 file left out, as Windows does not allow its name:\nsrc/lib/parts*.cpp",
+            $"{RowMark.Of(LeftOutRepo(sourceError: "Clone failed."), false)}|{RowMark.Tip(LeftOutRepo(sourceError: "Clone failed."), false)}");
+        Check("... seven files: five named, the rest counted",
+            "Source code: 7 files left out, as Windows does not allow their names:\na:1\na:2\na:3\na:4\na:5\nand 2 more",
+            RowMark.LeftOutText([.. Enumerable.Range(1, 7).Select(i => $"a:{i}")]));
+
+        // ----- the token, through Git's environment -----
+
+        Dictionary<string, string> none = SourceSync.GitEnvironment(SiteOf("github.com"));
+        Check("never a prompt", "0", none.GetValueOrDefault("GIT_TERMINAL_PROMPT"));
+        Check("long paths always, first", "core.longpaths=true", $"{none["GIT_CONFIG_KEY_0"]}={none["GIT_CONFIG_VALUE_0"]}");
+        Check("without a token: no header", false, none.Values.Any(v => v.StartsWith("Authorization", StringComparison.Ordinal)));
+        Check("every setting counted", true,
+            Enumerable.Range(0, int.Parse(none["GIT_CONFIG_COUNT"], CultureInfo.InvariantCulture)).All(i => none.ContainsKey($"GIT_CONFIG_KEY_{i}")));
+
+        // SSH addresses of submodules, over HTTPS: the three public sites and the repository's own.
+        string Rewrites(Dictionary<string, string> variables) => string.Join(" ", Enumerable
+            .Range(0, int.Parse(variables["GIT_CONFIG_COUNT"], CultureInfo.InvariantCulture))
+            .Where(i => variables[$"GIT_CONFIG_KEY_{i}"].EndsWith(".insteadOf", StringComparison.Ordinal))
+            .Select(i => $"{variables[$"GIT_CONFIG_VALUE_{i}"]}>{variables[$"GIT_CONFIG_KEY_{i}"]["url.".Length..^".insteadOf".Length]}"));
+        Check("SSH to HTTPS, the public sites", "git@github.com:>https://github.com/ ssh://git@github.com/>https://github.com/ "
+            + "git@gitlab.com:>https://gitlab.com/ ssh://git@gitlab.com/>https://gitlab.com/ "
+            + "git@codeberg.org:>https://codeberg.org/ ssh://git@codeberg.org/>https://codeberg.org/", Rewrites(none));
+        Check("... and a server's own, to its own address", true,
+            Rewrites(SourceSync.GitEnvironment(new Site { Host = "http://192.168.0.5:3000", Type = ApiType.Gitea }))
+                .EndsWith("git@192.168.0.5:>http://192.168.0.5:3000/ ssh://git@192.168.0.5/>http://192.168.0.5:3000/", StringComparison.Ordinal));
+
+        string Decoded(Dictionary<string, string> variables) => Encoding.UTF8.GetString(Convert.FromBase64String(
+            variables["GIT_CONFIG_VALUE_1"]["Authorization: Basic ".Length..]));
+
+        Dictionary<string, string> hub = SourceSync.GitEnvironment(new Site { Host = "github.com", Type = ApiType.GitHub, Token = "tok-1" });
+        Check("with a token: long paths, then the header", "core.longpaths|True",
+            $"{hub["GIT_CONFIG_KEY_0"]}|{hub["GIT_CONFIG_VALUE_1"].StartsWith("Authorization: Basic ", StringComparison.Ordinal)}");
+        Check("GitHub: a header for its own address only", "http.https://github.com/.extraHeader", hub["GIT_CONFIG_KEY_1"]);
+        Check("GitHub: the token as x-access-token's password", "x-access-token:tok-1", Decoded(hub));
+        Check("GitLab: as oauth2's password", "oauth2:tok-2",
+            Decoded(SourceSync.GitEnvironment(new Site { Host = "gitlab.com", Type = ApiType.GitLab, Token = "tok-2" })));
+        Dictionary<string, string> tea = SourceSync.GitEnvironment(new Site { Host = "http://192.168.0.5:3000", Type = ApiType.Gitea, Token = "tok-3" });
+        Check("Gitea: as the user name", "tok-3:x-oauth-basic", Decoded(tea));
+        Check("Gitea without TLS: the header for its address", "http.http://192.168.0.5:3000/.extraHeader", tea["GIT_CONFIG_KEY_1"]);
+        Check("the token is never in a setting's name", false, hub["GIT_CONFIG_KEY_1"].Contains("tok-1", StringComparison.Ordinal));
+
+        // ----- what Git says -----
+        // Fractions worked out in floating point: compared to four places.
+        static double? Rounded(double? value) => value is { } v ? Math.Round(v, 4) : null;
+
+
+        Check("receiving: most of the bar", 0.41, Rounded(SourceSync.Progress("Receiving objects:  45% (450/1000), 1.20 MiB | 2.00 MiB/s")));
+        Check("resolving deltas", 0.90, Rounded(SourceSync.Progress("Resolving deltas: 100% (10/10), done.")));
+        Check("checking out", 0.95, Rounded(SourceSync.Progress("Updating files:  50% (5/10)")));
+        Check("other phases: no change", null, SourceSync.Progress("Counting objects:  10% (1/10)"));
+        Check("the server's lines: no change", null, SourceSync.Progress("remote: Enumerating objects: 5, done."));
+
+        Check("same remote with or without .git", true, SourceSync.SameRemote("https://github.com/o/r", "https://github.com/o/r.git"));
+        Check("same remote, case and slash aside", true, SourceSync.SameRemote("https://GitHub.com/O/R/", "https://github.com/o/r.git"));
+        Check("another repository", false, SourceSync.SameRemote("https://github.com/o/other.git", "https://github.com/o/r.git"));
+
+        Check("the error, not the progress before it", "fatal: repository 'https://github.com/o/x.git/' not found",
+            SourceSync.ErrorOf("Cloning into 'Source.part'...\nremote: Not Found\nfatal: repository 'https://github.com/o/x.git/' not found\n"));
+        Check("an update over the user's changes", "error: Your local changes to the following files would be overwritten by merge:",
+            SourceSync.ErrorOf("Updating 1a2b..3c4d\nerror: Your local changes to the following files would be overwritten by merge:\n\tREADME.md\nAborting\n"));
+
+        // ----- Refresh only asks: what the site's branch is at -----
+
+        Check("ls-remote: the commit", "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+            SourceSync.RemoteHead("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d\tHEAD\n"));
+        Check("ls-remote: a SHA-256 commit", 64, SourceSync.RemoteHead(new string('a', 64) + "\trefs/heads/main\n")?.Length);
+        Check("ls-remote: no commit in what it said", null, SourceSync.RemoteHead("warning: redirecting to https://example.com/o/r.git/\n"));
+
+        var v1 = new VersionRef("v1", new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), VersionKind.Release);
+        var v2 = v1 with { Tag = "v2", Date = v1.Date!.Value.AddDays(1) };
+        DateTimeOffset seen = v1.Date!.Value;
+
+        Repo Make(VersionRef? current, VersionRef? latest, string? clone, string? siteAt, bool own = true) => new()
+        {
+            Path = "o/r", FullSource = own, Current = current, Latest = latest, CheckedAt = seen,
+            Source = clone is null ? null : new SourceState(clone, null, "main"), SourceLatest = siteAt
+        };
+
+        Repo noClone = Make(v1, v1, null, null);
+        Repo current = Make(v1, v1, "aaa1", "aaa1");
+        Repo behind = Make(v1, v1, "aaa1", "bbb2");
+        Repo neverDownloaded = Make(null, v1, null, null);
+        Repo newRelease = Make(v1, v2, "aaa1", "aaa1");
+        Repo notWanted = Make(v1, v1, "aaa1", "bbb2", own: false);
+
+        Check("clone at what the site has: not behind", false, SourceSync.Behind(current));
+        Check("the site has more: behind", true, SourceSync.Behind(behind));
+        Check("never checked: not called behind", false, SourceSync.Behind(Make(v1, v1, "aaa1", null)));
+        Check("no clone yet: source pending", true, SourceSync.Pending(noClone, everyRepo: false));
+        Check("behind: source pending", true, SourceSync.Pending(behind, everyRepo: false));
+        Check("up to date: nothing pending", false, SourceSync.Pending(current, everyRepo: false));
+        Check("not asked for: nothing pending", false, SourceSync.Pending(notWanted, everyRepo: false));
+        Check("... unless every repository is", true, SourceSync.Pending(notWanted, everyRepo: true));
+        Repo outBehind = Make(v1, v1, "aaa1", "bbb2", own: false);
+        outBehind.IgnoreSource = true;
+        Repo outNoClone = Make(v1, v1, null, "bbb2", own: false);
+        outNoClone.IgnoreSource = true;
+        Check("ignore source: behind, nothing pending", false, SourceSync.Pending(outBehind, everyRepo: true));
+        Check("ignore source: no clone, nothing pending", false, SourceSync.Pending(outNoClone, everyRepo: true));
+        Check("ignore source: not in Update All", "notWanted",
+            string.Join("|", SourceSync.UpdateAllList([outBehind, outNoClone, notWanted], everyRepo: true)
+                .Select(r => r == notWanted ? "notWanted" : "ignored")));
+        Check("release current, source behind: only the source is due", true, SourceSync.OnlySourceDue(behind, everyRepo: false));
+        Check("a newer release: not only the source", false, SourceSync.OnlySourceDue(newRelease, everyRepo: false));
+        Check("never downloaded: its Download is the release's", false, SourceSync.OnlySourceDue(neverDownloaded, everyRepo: false));
+        Check("Update All: a newer release, source behind, a clone to make for a downloaded repo",
+            "newRelease|behind|noClone",
+            string.Join("|", SourceSync.UpdateAllList([newRelease, behind, noClone, current, neverDownloaded, notWanted], everyRepo: false)
+                .Select(r => r == newRelease ? "newRelease" : r == behind ? "behind" : r == noClone ? "noClone" : "other")));
+
+        // ----- finding Git -----
+
+        string? before = Environment.GetEnvironmentVariable(SourceSync.GitVariable);
+
+        try
+        {
+            Environment.SetEnvironmentVariable(SourceSync.GitVariable, @"C:\nowhere\git.exe");
+            Check("pointed at nothing: no Git", null, SourceSync.FindGit());
+            string fake = Touch(Path.Combine(AppPaths.BaseDir, "FakeGit", "git.exe"));
+            Environment.SetEnvironmentVariable(SourceSync.GitVariable, fake);
+            Check("pointed at a git.exe: that one", fake, SourceSync.FindGit());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(SourceSync.GitVariable, before);
+        }
+
+        Check("this computer's Git is found", true, SourceSync.FindGit() is not null);
+        Check("the question names how many", true, SourceSync.NoGitQuestion(3).Contains("3 repositories", StringComparison.Ordinal));
+        Check("... and one", true, SourceSync.NoGitQuestion(1).Contains("1 repository ", StringComparison.Ordinal));
+
+        // ----- the Refresh menu -----
+
+        static string Items(List<RefreshChoice>? choices) => choices is null
+            ? "(no menu)"
+            : string.Join(" | ", choices.Select(c => (c.Enabled ? "" : "(off) ") + c.Text));
+
+        var counts = new RefreshCounts(All: 10, AllChecked: 9, Folder: 3, FolderChecked: 3, AllSource: 2, FolderSource: 0);
+        Check("no source anywhere, All: a click does it, no menu", "(no menu)", Items(RefreshChoices.Build(false, null, counts)));
+        Check("no source anywhere, a folder: releases of all or of the folder",
+            "Refresh Releases - All (9 repositories, 1 ignored) | Refresh Releases - PC (3 repositories)",
+            Items(RefreshChoices.Build(false, "PC", counts)));
+        Check("source, All: no folder items",
+            "Refresh Everything (9 repositories, 1 ignored) | Refresh Releases - All (9 repositories, 1 ignored) | Refresh Source Code - All (2 repositories)",
+            Items(RefreshChoices.Build(true, null, counts)));
+        Check("source, a folder: all five, the folder's source greyed (none there)",
+            "Refresh Everything (9 repositories, 1 ignored) | Refresh Releases - All (9 repositories, 1 ignored) | "
+            + "Refresh Releases - A&&B (3 repositories) | Refresh Source Code - All (2 repositories) | (off) Refresh Source Code - A&&B (0 repositories)",
+            Items(RefreshChoices.Build(true, "A&B", counts)));
+        Check("source, a folder: what each item does",
+            "Everything/all Releases/all Releases/folder SourceCode/all SourceCode/folder",
+            string.Join(" ", RefreshChoices.Build(true, "PC", counts)!.Select(c => $"{c.Part}/{(c.InFolder ? "folder" : "all")}")));
+
+        // ----- saved, exported, imported -----
+
+        Site github = SiteStore.List().First(s => s.Host == "github.com");
+        var repo = new Repo { Name = "Full", SiteId = github.Id, Path = "full/source", Folder = "Full", FullSource = true };
+        long id = RepoStore.Save(repo);
+        Check("its own setting saved", true, RepoStore.Get(id)!.FullSource);
+        Check("ignore source: off by default", false, RepoStore.Get(id)!.IgnoreSource);
+        repo.IgnoreSource = true;
+        RepoStore.Save(repo);
+        Check("ignore source saved", true, RepoStore.Get(id)!.IgnoreSource);
+        Check("no clone yet", null, RepoStore.Get(id)!.Source);
+
+        var when = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+        RepoStore.SetSource(id, new SourceState("0123456789abcdef", when, "main"), string.Empty);
+        SourceState? saved = RepoStore.Get(id)!.Source;
+        Check("the clone's commit saved", "0123456789abcdef|0123456|main", $"{saved?.Commit}|{saved?.Short}|{saved?.Branch}");
+        Check("its date", when, saved?.Date);
+        Check("nothing left out", string.Empty, saved?.LeftOut);
+        RepoStore.SetSource(id, saved! with { LeftOut = "aux.h\nsrc/a*.c" }, string.Empty);
+        Check("files left out saved, one per line", "aux.h|src/a*.c", string.Join('|', RepoStore.Get(id)!.Source!.LeftOutPaths));
+        RepoStore.SetSource(id, saved, string.Empty);
+        Check("... and cleared by a clone without them", string.Empty, RepoStore.Get(id)!.Source!.LeftOut);
+        Check("a sync that worked: what the site has is that commit", "0123456789abcdef", RepoStore.Get(id)!.SourceLatest);
+        RepoStore.SetSourceLatest(id, "fedcba9876543210", string.Empty);
+        Check("a check found newer: behind", true, SourceSync.Behind(RepoStore.Get(id)!));
+        RepoStore.SetSourceLatest(id, null, "fatal: unable to access");
+        Check("a check that failed keeps the last commit seen and says why", "fedcba9876543210|fatal: unable to access",
+            $"{RepoStore.Get(id)!.SourceLatest}|{RepoStore.Get(id)!.SourceError}");
+        RepoStore.SetSource(id, saved, string.Empty);
+        Check("shown as a commit: the SOURCE tag", true, saved!.ToVersion().IsSource);
+        RepoStore.SetSource(id, saved, "fatal: something");
+        Check("a failed update keeps the commit and says why", "0123456|fatal: something",
+            $"{RepoStore.Get(id)!.Source?.Short}|{RepoStore.Get(id)!.SourceError}");
+
+        string json = DataTransfer.ToJson(DataTransfer.Collect(FilterStore.List(), [RepoStore.Get(id)!], SiteStore.List()), when);
+        Check("exported", true, json.Contains("\"fullSource\": true", StringComparison.Ordinal));
+        Check("imported back", true, DataTransfer.Parse(json).Repos.Single().FullSource);
+        Check("a file from before it: off", false,
+            DataTransfer.Parse(json.Replace("\"fullSource\": true", "\"other\": 1", StringComparison.Ordinal)).Repos.Single().FullSource);
+        Check("ignore source exported", true, json.Contains("\"ignoreSource\": true", StringComparison.Ordinal));
+        Check("... imported back", true, DataTransfer.Parse(json).Repos.Single().IgnoreSource);
+        Check("... a file from before it: off", false,
+            DataTransfer.Parse(json.Replace("\"ignoreSource\": true", "\"other2\": 1", StringComparison.Ordinal)).Repos.Single().IgnoreSource);
+        RepoStore.Delete(id);
+        DataTransfer.Import(DataTransfer.Parse(json));
+        Repo? back = RepoStore.List().FirstOrDefault(r => r.Path == "full/source");
+        Check("... and saved by the import, with its own setting", "True|True", $"{back?.FullSource}|{back?.IgnoreSource}");
+        RepoStore.Delete([.. RepoStore.List().Where(r => r.Path == "full/source").Select(r => r.Id)]);
+
+        AutoCheck.SetCheckSource(true);
+        Check("automatic check: also the source code", true, AutoCheck.Load().CheckSource);
+        AutoCheck.SetCheckSource(false);
+        Check("automatic check: releases only again", false, AutoCheck.Load().CheckSource);
+
+        Check("full source: off by default", false, PreferenceStore.FullSource());
+        PreferenceStore.SetFullSource(true);
+        Check("full source: on", true, PreferenceStore.FullSource());
+        PreferenceStore.SetFullSource(false);
+
+        // ----- the Source folder among the other files -----
+
+        string folder = AppsPath("FullSource", "Repo");
+        Touch(Path.Combine(folder, "app (v1).zip"));
+        string objectFile = Touch(Path.Combine(folder, "Source", ".git", "objects", "ab", "cdef"));
+        File.SetAttributes(objectFile, FileAttributes.ReadOnly);
+        Touch(Path.Combine(folder, "Source.part", "half"));
+
+        (PathMoves moves, List<string> _) = OldFolder.MoveAside(folder, []);
+        Check("Old: the version's file moved", true, File.Exists(Path.Combine(folder, "Old", "app (v1).zip")));
+        Check("Old: the clone stays where it is", true, File.Exists(objectFile));
+        Check("Old: so does a clone being made", true, Directory.Exists(Path.Combine(folder, "Source.part")));
+        Check("Old: only the file moved", 1, moves.Count);
+
+        // Moving the downloads to another drive copies, then deletes: Git's read-only files too.
+        string moved = AppsPath("FullSource", "Moved");
+        List<string> left = FolderTransfer.MoveEntries([Path.Combine(folder, "Source")], moved, null, alwaysCopy: true);
+        Check("copied and deleted, read-only files and all", 0, left.Count);
+        Check("the copy is there", true, File.Exists(Path.Combine(moved, "Source", ".git", "objects", "ab", "cdef")));
+        Check("the original is gone", false, Directory.Exists(Path.Combine(folder, "Source")));
+
+        SourceSync.DeleteTree(Path.Combine(moved, "Source"));
+        Check("a clone deleted, read-only files and all", false, Directory.Exists(Path.Combine(moved, "Source")));
+        Directory.Delete(AppsPath("FullSource"), recursive: true);
+    }
+
+    /// <summary>A repository's downloads include its clone: deleted with them, to the Recycle Bin.</summary>
+    private static void TestRemovalWithSource()
+    {
+        Section("Deleting a repository with its source code");
+
+        Site github = SiteStore.List().First(s => s.Host == "github.com");
+        List<FilterFolder> filters = FilterStore.List();
+        var repo = new Repo { Name = "Cloned", SiteId = github.Id, Path = "removal/cloned", Folder = "Cloned", FullSource = true };
+        RepoStore.Save(repo);
+        string folder = DownloadPaths.FullFolder(DownloadPaths.RepoFolder(repo, filters));
+        string head = Touch(Path.Combine(folder, "Source", ".git", "HEAD"), "ref: refs/heads/main");
+        File.SetAttributes(head, FileAttributes.ReadOnly);
+        Touch(Path.Combine(folder, "Source", "README.md"));
+
+        Check("nothing recorded, but a clone: has downloads", true, RepoRemoval.HasDownloads(RepoStore.Get(repo.Id)!, filters));
+
+        string bin = Path.Combine(AppPaths.BaseDir, "TestRecycleBin2");
+        var recycled = new List<string>();
+
+        List<(string Path, string Reason)> Recycle(IReadOnlyList<string> paths)
+        {
+            Directory.CreateDirectory(bin);
+
+            foreach (string path in paths)
+            {
+                string target = Path.Combine(bin, Path.GetFileName(path));
+
+                if (Directory.Exists(path))
+                {
+                    Directory.Move(path, target);
+                }
+                else
+                {
+                    File.Move(path, target);
+                }
+
+                recycled.Add(Path.GetFileName(path));
+            }
+
+            return [];
+        }
+
+        RemovalResult result = RepoRemoval.DeleteDownloads([RepoStore.Get(repo.Id)!], filters, recycle: Recycle);
+        Check("no warnings", 0, result.Warnings.Count);
+        Check("the clone went to the Recycle Bin whole", "Source", string.Join("|", recycled));
+        Check("its read-only mark taken off first", false,
+            (File.GetAttributes(Path.Combine(bin, "Source", ".git", "HEAD")) & FileAttributes.ReadOnly) != 0);
+        Check("the folder, empty now, removed", false, Directory.Exists(folder));
+
+        RepoStore.Delete(repo.Id);
+        Directory.Delete(bin, recursive: true);
+    }
+
+    /// <summary>
+    /// Check Files and the full source code: the clone is recorded apart from
+    /// the files, so a Source folder deleted by hand went unnoticed, the row
+    /// still showing its commit with nothing to download.
+    /// </summary>
+    private static void TestFileCheckClones()
+    {
+        Section("Check Files: the source code folders");
+
+        Site github = SiteStore.List().First(s => s.Host == "github.com");
+        List<FilterFolder> filters = FilterStore.List();
+        var kept = new Repo { Name = "Clone kept", SiteId = github.Id, Path = "check/kept", Folder = "Clone kept", FullSource = true };
+        var gone = new Repo { Name = "Clone gone", SiteId = github.Id, Path = "check/gone", Folder = "Clone gone", FullSource = true };
+        RepoStore.Save(kept);
+        RepoStore.Save(gone);
+        string keptFolder = DownloadPaths.FullFolder(DownloadPaths.RepoFolder(kept, filters));
+        string goneFolder = DownloadPaths.FullFolder(DownloadPaths.RepoFolder(gone, filters));
+        Touch(Path.Combine(keptFolder, "Source", ".git", "HEAD"), "ref: refs/heads/main");
+        Touch(Path.Combine(goneFolder, "Source", ".git", "HEAD"), "ref: refs/heads/main");
+
+        var state = new SourceState("0123456789abcdef0123456789abcdef01234567", DateTimeOffset.UtcNow, "main");
+        RepoStore.SetSource(kept.Id, state, string.Empty);
+        RepoStore.SetSource(gone.Id, state, string.Empty);
+
+        FileCheckResult before = FileCheck.Run();
+        Check("both clones there: none missing", 0, before.Missing.Count(m => m.IsClone));
+        Require($"clones counted: {before.Clones}", before.Clones >= 2);
+        Check("... and said so", true, before.CheckedText.EndsWith($"{before.Clones} source code folders", StringComparison.Ordinal));
+
+        // The user deletes one Source folder by hand.
+        SourceSync.DeleteTree(Path.Combine(goneFolder, "Source"));
+        FileCheckResult after = FileCheck.Run();
+        List<MissingFile> missing = [.. after.Missing.Where(m => m.IsClone)];
+        Check("the deleted clone is missing", "Clone gone", string.Join("|", missing.Select(m => m.RepoName)));
+        Check("... shown with its branch and commit, as a folder",
+            $"Clone gone source code (main @ 0123456): {DownloadPaths.ToRelative(Path.Combine(goneFolder, "Source"))}{Path.DirectorySeparatorChar}",
+            missing[0].Text);
+        Check("... counted apart from the files", "1 missing source code folder", new FileCheckResult(0, missing, [], 0).MissingText);
+        Check("... both", "2 missing files and 1 missing source code folder",
+            new FileCheckResult(5, [new(1, "a", "v1", "x"), new(1, "a", "v1", "y"), .. missing], [], 0).MissingText);
+        Check("what was checked, without files", "2 source code folders", new FileCheckResult(0, [], [], 0, Clones: 2).CheckedText);
+        Check("... with both", "1,368 recorded files and 1 source code folder", new FileCheckResult(1368, [], [], 0, Clones: 1).CheckedText);
+
+        // A Source folder with files but no .git is no clone Git can update.
+        Touch(Path.Combine(keptFolder, "Source", "README.md"));
+        SourceSync.DeleteTree(Path.Combine(keptFolder, "Source", ".git"));
+        Check("files left without .git: missing too", 2, FileCheck.Run().Missing.Count(m => m.IsClone));
+        Touch(Path.Combine(keptFolder, "Source", ".git", "HEAD"), "ref: refs/heads/main");
+
+        // Put back before Forget: still recorded.
+        FileCheck.ForgetMissing([.. FileCheck.Run().Missing.Where(m => m.RepoId == kept.Id)]);
+        Check("put back before Forget: its record kept", state.Commit, RepoStore.Get(kept.Id)!.Source?.Commit);
+
+        RepoStore.SetSourceLatest(gone.Id, state.Commit, string.Empty);
+        Check("before Forget: the row has nothing to download", false, SourceSync.Pending(RepoStore.Get(gone.Id)!, everyRepo: false));
+        FileCheck.ForgetMissing(missing);
+        Repo forgotten = RepoStore.Get(gone.Id)!;
+        Check("forgotten: no clone recorded", null, forgotten.Source);
+        Check("... the site's commit still known", state.Commit, forgotten.SourceLatest);
+        Check("... so the source code is due again", true, SourceSync.Pending(forgotten, everyRepo: false));
+        Check("... and no longer missing", 0, FileCheck.Run().Missing.Count(m => m.IsClone));
+
+        RepoStore.Delete([kept.Id, gone.Id]);
+        SourceSync.DeleteTree(keptFolder);
+        SourceSync.DeleteTree(goneFolder);
+    }
+
+
+    /// <summary>
+    /// Long paths, with Git itself: a submodule whose file names, in a deep
+    /// folder, pass 260 characters (a real project failed that way at a deep
+    /// submodule). Cloned with the environment Git-Sync gives Git, it works;
+    /// without core.longpaths it fails, which shows the test can see it.
+    /// Local repositories only: nothing is downloaded.
+    /// </summary>
+    private static void TestLongPathClone()
+    {
+        Section("Full source code: paths over 260 characters");
+
+        if (SourceSync.FindGit() is not { } git)
+        {
+            Console.WriteLine("  (no Git on this computer: skipped)");
+            return;
+        }
+
+        string root = Path.Combine(AppPaths.BaseDir, "LongPaths");
+
+        if (Directory.Exists(root))
+        {
+            SourceSync.DeleteTree(root);
+        }
+
+        (int Exit, string Output) Git(string folder, IReadOnlyDictionary<string, string>? variables, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(git)
+            {
+                WorkingDirectory = folder,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            foreach (string argument in arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            foreach ((string name, string value) in variables ?? new Dictionary<string, string>())
+            {
+                start.Environment[name] = value;
+            }
+
+            // A local submodule needs file:// allowed (off by default since Git 2.38.1).
+            int count = int.Parse(start.Environment.TryGetValue("GIT_CONFIG_COUNT", out string? n) && n is not null ? n : "0", CultureInfo.InvariantCulture);
+            start.Environment["GIT_CONFIG_COUNT"] = (count + 1).ToString(CultureInfo.InvariantCulture);
+            start.Environment[$"GIT_CONFIG_KEY_{count}"] = "protocol.file.allow";
+            start.Environment[$"GIT_CONFIG_VALUE_{count}"] = "always";
+
+            using Process process = Process.Start(start)!;
+            string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            return (process.ExitCode, output);
+        }
+
+        // A library with one file of a long name, and a project with it as a submodule.
+        string lib = Path.Combine(root, "lib");
+        Directory.CreateDirectory(lib);
+        Git(lib, null, "init", "-q", "-b", "main");
+        string longName = new string('n', 150) + ".txt";
+        File.WriteAllText(Path.Combine(lib, longName), "long");
+        Git(lib, null, "add", ".");
+        Git(lib, null, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "lib");
+
+        string app = Path.Combine(root, "app");
+        Directory.CreateDirectory(app);
+        Git(app, null, "init", "-q", "-b", "main");
+        Git(app, null, "submodule", "add", "-q", lib.Replace('\\', '/'), "contrib/library");
+        Git(app, null, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "app");
+
+        // A repo folder deep enough that the submodule's file passes 260
+        // characters, but not its .git folder: Git refuses a $GIT_DIR of about
+        // 220 ("'$GIT_DIR' too big"), long paths or not.
+        string deep = Path.Combine(root, "Apps", new string('d', 30));
+        Directory.CreateDirectory(deep);
+        int length = Path.Combine(deep, "Source", "contrib", "library", longName).Length;
+        int gitDir = Path.Combine(deep, "Source", ".git", "modules", "contrib", "library").Length;
+        Require($"the file's path passes 260 characters ({length}), its .git folder stays under 220 ({gitDir})",
+            length > 260 && gitDir < 220);
+
+        Dictionary<string, string> gitSync = SourceSync.GitEnvironment(SiteOf("github.com"));
+        var without = new Dictionary<string, string>(gitSync);
+        without.Remove("GIT_CONFIG_COUNT");
+        without.Remove("GIT_CONFIG_KEY_0");
+        without.Remove("GIT_CONFIG_VALUE_0");
+
+        (int failedExit, string failedOutput) = Git(deep, without, "clone", "-q", "--recurse-submodules", "--", app.Replace('\\', '/'), "Plain");
+        Check("without long paths: Git fails", true, failedExit != 0 || failedOutput.Contains("too long", StringComparison.OrdinalIgnoreCase));
+
+        (int exit, string output) = Git(deep, gitSync, "clone", "-q", "--config", "core.longpaths=true", "--recurse-submodules", "--", app.Replace('\\', '/'), "Source");
+        Check("with Git-Sync's environment: cloned", "0", exit + (exit == 0 ? "" : ": " + output.Trim()));
+        Check("the long file is there", true, File.Exists(Path.Combine(deep, "Source", "contrib", "library", longName)));
+
+        SourceSync.DeleteTree(root);
+        Check("a clone with long paths deleted", false, Directory.Exists(root));
+    }
+
+
+    /// <summary>
+    /// Submodules with only the commit the project uses: cloned shallow, kept
+    /// shallow when the project moves the pin, and whole when a server only
+    /// gives out branch tips. Local repositories through file://, the app's
+    /// own clone and update, nothing downloaded.
+    /// </summary>
+    private static void TestShallowSubmodules()
+    {
+        Section("Full source code: submodules with only their commit");
+
+        if (SourceSync.FindGit() is not { } git)
+        {
+            Console.WriteLine("  (no Git on this computer: skipped)");
+            return;
+        }
+
+        string root = Path.Combine(AppPaths.BaseDir, "Shallow");
+
+        if (Directory.Exists(root))
+        {
+            SourceSync.DeleteTree(root);
+        }
+
+        string Git(string folder, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(git)
+            {
+                WorkingDirectory = folder,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            foreach (string argument in new[] { "-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always" }.Concat(arguments))
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            using Process process = Process.Start(start)!;
+            string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            return output.Trim();
+        }
+
+        string Url(string folder) => "file:///" + folder.Replace('\\', '/');
+
+        // A library with four commits; the project pins the second, not the newest.
+        string lib = Path.Combine(root, "lib");
+        Directory.CreateDirectory(lib);
+        Git(lib, "init", "-q", "-b", "main");
+
+        for (int i = 1; i <= 4; i++)
+        {
+            File.WriteAllText(Path.Combine(lib, "f.txt"), $"v{i}");
+            Git(lib, "add", ".");
+            Git(lib, "commit", "-q", "-m", $"lib {i}");
+        }
+
+        string second = Git(lib, "rev-parse", "HEAD~2");
+        string project = Path.Combine(root, "project");
+        Directory.CreateDirectory(project);
+        Git(project, "init", "-q", "-b", "main");
+        Git(project, "submodule", "add", "-q", Url(lib), "lib");
+        Git(Path.Combine(project, "lib"), "checkout", "-q", second);
+        Git(project, "add", "lib");
+        Git(project, "commit", "-q", "-m", "project");
+
+        // Git-Sync's environment, with file:// allowed for the local submodule.
+        Dictionary<string, string> Environment(params (string Key, string Value)[] extra)
+        {
+            Dictionary<string, string> variables = SourceSync.GitEnvironment(SiteOf("github.com"));
+            int count = int.Parse(variables["GIT_CONFIG_COUNT"], CultureInfo.InvariantCulture);
+
+            foreach ((string key, string value) in extra.Prepend(("protocol.file.allow", "always")))
+            {
+                variables[$"GIT_CONFIG_KEY_{count}"] = key;
+                variables[$"GIT_CONFIG_VALUE_{count}"] = value;
+                count++;
+            }
+
+            variables["GIT_CONFIG_COUNT"] = count.ToString(CultureInfo.InvariantCulture);
+            return variables;
+        }
+
+        string folder = Path.Combine(root, "Apps", "Project");
+        SourceResult cloned = SourceSync.SyncFromAsync(Url(project), Environment(), folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        string libClone = Path.Combine(folder, "Source", "lib");
+        Check("cloned", "Cloned|", $"{cloned.Outcome}|{cloned.Error}");
+        Check("the project keeps its history", "false", Git(Path.Combine(folder, "Source"), "rev-parse", "--is-shallow-repository"));
+        Check("the submodule: shallow", "true", Git(libClone, "rev-parse", "--is-shallow-repository"));
+        Check("the submodule: one commit, the one pinned", $"1|{second}", Git(libClone, "rev-list", "--count", "HEAD") + "|" + Git(libClone, "rev-parse", "HEAD"));
+
+        // The project moves the pin to the newest: updated, still shallow.
+        Git(Path.Combine(project, "lib"), "checkout", "-q", "main");
+        Git(project, "add", "lib");
+        Git(project, "commit", "-q", "-m", "newer lib");
+        SourceResult updated = SourceSync.SyncFromAsync(Url(project), Environment(), folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("updated", SourceOutcome.Updated, updated.Outcome);
+        Check("the submodule at the new pin, still one commit", $"1|{Git(lib, "rev-parse", "main")}",
+            Git(libClone, "rev-list", "--count", "HEAD") + "|" + Git(libClone, "rev-parse", "HEAD"));
+
+        // A server that gives out branch tips only (the old protocol, and no commit asked by its hash).
+        Git(Path.Combine(project, "lib"), "checkout", "-q", second);
+        Git(project, "add", "lib");
+        Git(project, "commit", "-q", "-m", "back to the second");
+        Git(lib, "config", "uploadpack.allowReachableSHA1InWant", "false");
+        Git(lib, "config", "uploadpack.allowAnySHA1InWant", "false");
+
+        string strict = Path.Combine(root, "Apps", "Strict");
+        SourceResult whole = SourceSync.SyncFromAsync(Url(project), Environment(("protocol.version", "0")), strict, null, CancellationToken.None)
+            .GetAwaiter().GetResult();
+        string strictLib = Path.Combine(strict, "Source", "lib");
+        Check("a server that refuses the commit: cloned all the same", "Cloned|", $"{whole.Outcome}|{whole.Error}");
+        Check("... the submodule whole, at the pinned commit", $"false|{second}",
+            Git(strictLib, "rev-parse", "--is-shallow-repository") + "|" + Git(strictLib, "rev-parse", "HEAD"));
+
+        // The second try is what got it there: a shallow try alone leaves the
+        // submodule empty (its folder then answers with the project's commit).
+        string plain = Path.Combine(root, "Apps", "Plain");
+        Git(Path.Combine(root, "Apps"), "clone", "-q", Url(project), "Plain");
+        Git(plain, "-c", "protocol.version=0", "submodule", "update", "--init", "--depth", "1");
+        Check("... where a shallow try alone fails", false, Git(Path.Combine(plain, "lib"), "rev-parse", "HEAD") == second);
+
+        SourceSync.DeleteTree(root);
+    }
+
+    /// <summary>
+    /// A submodule whose linked commit its site no longer has (its branch
+    /// deleted, the commit gone): not even its whole repository has it, so it
+    /// gets the newest commit of the branch .gitmodules names, and the clone
+    /// is kept and says so. The healthy submodule beside it — after it in the
+    /// list, where Git stops at the first failure — stays one commit; the
+    /// replaced one's own submodules too. Local repositories through file://.
+    /// </summary>
+    private static void TestGoneSubmoduleCommit()
+    {
+        Section("Full source code: a submodule's commit gone from its site");
+
+        Check("gitlinks from ls-files, with the commit each links", "lib bbb|sub dir/x ccc",
+            string.Join('|', SourceSync.Gitlinks("100644 aaa 0\tREADME\0160000 bbb 0\tlib\0160000 ccc 0\tsub dir/x\0").Select(l => $"{l.Path} {l.Commit}")));
+        Check("unpinned from submodule status", "lib\tbbbb\taaaa",
+            SourceSync.Unpinned("+aaaa lib (heads/main)\n 1111 ok (v1)\n", "+bbbb lib ()\n 1111 ok (v1)\n"));
+        Check("... none marked +: none", string.Empty, SourceSync.Unpinned(" 1111 ok (v1)\n", " 1111 ok (v1)\n"));
+        Check("... a path with spaces, no description", "a b\tcccc\tdddd", SourceSync.Unpinned("+dddd a b\n", "+cccc a b\n"));
+
+        var moved = new Repo
+        {
+            Path = "o/r", FullSource = true,
+            Source = new SourceState("abc", null, "main", Unpinned: "lib\t1234567890abcdef1234567890abcdef12345678\tfedcba0987654321fedcba0987654321fedcba09")
+        };
+        Check("mark: a submodule at its newest commit: grey", MarkKind.LeftOut, RowMark.Of(moved, everyRepo: false));
+        Check("... the tip says which and why",
+            "Source code: lib is at its newest commit (fedcba0), as its site no longer has the one the project links to (1234567).",
+            RowMark.Tip(moved, everyRepo: false));
+
+        if (SourceSync.FindGit() is not { } git)
+        {
+            Console.WriteLine("  (no Git on this computer: skipped)");
+            return;
+        }
+
+        string root = Path.Combine(AppPaths.BaseDir, "GoneCommit");
+
+        if (Directory.Exists(root))
+        {
+            SourceSync.DeleteTree(root);
+        }
+
+        string Git(string folder, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(git)
+            {
+                WorkingDirectory = folder,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            foreach (string argument in new[] { "-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always" }.Concat(arguments))
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            using Process process = Process.Start(start)!;
+            string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            return output.Trim();
+        }
+
+        string Url(string folder) => "file:///" + folder.Replace('\\', '/');
+
+        string NewRepo(string name, int commits)
+        {
+            string folder = Path.Combine(root, name);
+            Directory.CreateDirectory(folder);
+            Git(folder, "init", "-q", "-b", "main");
+
+            for (int i = 1; i <= commits; i++)
+            {
+                File.WriteAllText(Path.Combine(folder, "f.txt"), $"{name} {i}");
+                Git(folder, "add", ".");
+                Git(folder, "commit", "-q", "-m", $"{name} {i}");
+            }
+
+            return folder;
+        }
+
+        // A library its project once pinned on a branch since deleted; its "dev" has a submodule of its own.
+        string inner = NewRepo("inner", 2);
+        string innerFirst = Git(inner, "rev-parse", "HEAD~1");
+        string lib = NewRepo("lib", 2);
+        Git(lib, "checkout", "-q", "-b", "gone");
+        File.WriteAllText(Path.Combine(lib, "f.txt"), "gone");
+        Git(lib, "commit", "-q", "-am", "gone");
+        string goneCommit = Git(lib, "rev-parse", "HEAD");
+        Git(lib, "checkout", "-q", "-b", "dev", "main");
+        Git(lib, "submodule", "add", "-q", Url(inner), "inner");
+        Git(Path.Combine(lib, "inner"), "checkout", "-q", innerFirst);
+        Git(lib, "add", "inner");
+        Git(lib, "commit", "-q", "-m", "dev with inner");
+        string devTip = Git(lib, "rev-parse", "HEAD");
+        Git(lib, "checkout", "-q", "main");
+
+        // A healthy library beside it, pinned off its tip.
+        string ok = NewRepo("ok", 3);
+        string okSecond = Git(ok, "rev-parse", "HEAD~1");
+
+        string project = NewRepo("project", 1);
+        Git(project, "submodule", "add", "-q", "-b", "dev", Url(lib), "lib");
+        Git(Path.Combine(project, "lib"), "fetch", "-q", "origin", "gone");
+        Git(Path.Combine(project, "lib"), "checkout", "-q", goneCommit);
+        Git(project, "submodule", "add", "-q", Url(ok), "ok");
+        Git(Path.Combine(project, "ok"), "checkout", "-q", okSecond);
+        Git(project, "add", ".");
+        Git(project, "commit", "-q", "-m", "pins");
+
+        // The branch deleted on the site and the commit with it.
+        Git(lib, "branch", "-q", "-D", "gone");
+        Git(lib, "reflog", "expire", "--expire=now", "--all");
+        Git(lib, "gc", "-q", "--prune=now");
+        Check("the linked commit gone from the library's site", false, Git(lib, "cat-file", "-t", goneCommit) == "commit");
+
+        Dictionary<string, string> variables = SourceSync.GitEnvironment(SiteOf("github.com"));
+        int count = int.Parse(variables["GIT_CONFIG_COUNT"], CultureInfo.InvariantCulture);
+        variables[$"GIT_CONFIG_KEY_{count}"] = "protocol.file.allow";
+        variables[$"GIT_CONFIG_VALUE_{count}"] = "always";
+        variables["GIT_CONFIG_COUNT"] = (count + 1).ToString(CultureInfo.InvariantCulture);
+
+        string folder = Path.Combine(root, "Apps", "Project");
+        string source = Path.Combine(folder, "Source");
+        SourceResult cloned = SourceSync.SyncFromAsync(Url(project), variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("cloned all the same", "Cloned|", $"{cloned.Outcome}|{cloned.Error}");
+        Check("the library at the newest of the branch .gitmodules names", devTip, Git(Path.Combine(source, "lib"), "rev-parse", "HEAD"));
+        Check("... its whole repository: history and every branch", "false|True|True",
+            Git(Path.Combine(source, "lib"), "rev-parse", "--is-shallow-repository") + "|"
+            + Git(Path.Combine(source, "lib"), "branch", "-r").Contains("origin/main", StringComparison.Ordinal) + "|"
+            + Git(Path.Combine(source, "lib"), "branch", "-r").Contains("origin/dev", StringComparison.Ordinal));
+        Check("... its own submodule at its pin, one commit", $"{innerFirst}|1",
+            Git(Path.Combine(source, "lib", "inner"), "rev-parse", "HEAD") + "|" + Git(Path.Combine(source, "lib", "inner"), "rev-list", "--count", "HEAD"));
+        Check("the healthy one at its pin, still one commit", $"{okSecond}|true|1",
+            Git(Path.Combine(source, "ok"), "rev-parse", "HEAD") + "|" + Git(Path.Combine(source, "ok"), "rev-parse", "--is-shallow-repository")
+            + "|" + Git(Path.Combine(source, "ok"), "rev-list", "--count", "HEAD"));
+        Check("said, for the row", $"lib\t{goneCommit}\t{devTip}", cloned.State?.Unpinned);
+
+        // Synced again: still the newest, nothing broken by the moved pointer.
+        SourceResult again = SourceSync.SyncFromAsync(Url(project), variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("synced again: up to date, still said", $"UpToDate||lib\t{goneCommit}\t{devTip}", $"{again.Outcome}|{again.Error}|{again.State?.Unpinned}");
+        Check("... not tried shallow again: still whole", "false", Git(Path.Combine(source, "lib"), "rev-parse", "--is-shallow-repository"));
+
+        // The library's branch moves on: the next sync takes its new newest.
+        Git(lib, "checkout", "-q", "dev");
+        File.WriteAllText(Path.Combine(lib, "f.txt"), "dev 2");
+        Git(lib, "commit", "-q", "-am", "dev 2");
+        string devNewer = Git(lib, "rev-parse", "HEAD");
+        Git(lib, "checkout", "-q", "main");
+        SourceResult newer = SourceSync.SyncFromAsync(Url(project), variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("its branch moved on: at the new newest", $"{devNewer}|lib\t{goneCommit}\t{devNewer}",
+            Git(Path.Combine(source, "lib"), "rev-parse", "HEAD") + "|" + newer.State?.Unpinned);
+
+        // The project links a commit the library has: back on it, nothing to say.
+        string libMain = Git(lib, "rev-parse", "main");
+        Git(Path.Combine(project, "lib"), "fetch", "-q", "origin", "main");
+        Git(Path.Combine(project, "lib"), "checkout", "-q", libMain);
+        Git(project, "add", "lib");
+        Git(project, "commit", "-q", "-m", "lib on main");
+        SourceResult back = SourceSync.SyncFromAsync(Url(project), variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("the project links one there again: updated", "Updated|", $"{back.Outcome}|{back.Error}");
+        Check("... the library on it, nothing to say", $"{libMain}|", Git(Path.Combine(source, "lib"), "rev-parse", "HEAD") + "|" + back.State?.Unpinned);
+
+        // A submodule its site does not give out at all (private, or deleted), before a healthy one:
+        // the project kept, that one left empty and said, the healthy one there.
+        string broken = NewRepo("broken", 1);
+        Git(broken, "submodule", "add", "-q", Url(ok), "gone");
+        Git(broken, "submodule", "add", "-q", Url(inner), "zz");
+        Git(broken, "commit", "-q", "-m", "two");
+        string brokenPin = Git(broken, "rev-parse", "HEAD:gone");
+        Git(broken, "config", "-f", ".gitmodules", "submodule.gone.url", Url(Path.Combine(root, "nowhere")));
+        Git(broken, "commit", "-q", "-am", "moved away");
+        string brokenFolder = Path.Combine(root, "Apps", "Broken");
+        string brokenSource = Path.Combine(brokenFolder, "Source");
+        SourceResult kept = SourceSync.SyncFromAsync(Url(broken), variables, brokenFolder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("a submodule its site does not give out: the project cloned all the same", "Cloned|", $"{kept.Outcome}|{kept.Error}");
+        Check("... that one empty, the one after it there", $"0|{Git(inner, "rev-parse", "HEAD")}",
+            $"{Directory.EnumerateFileSystemEntries(Path.Combine(brokenSource, "gone")).Count()}|{Git(Path.Combine(brokenSource, "zz"), "rev-parse", "HEAD")}");
+        Check("... and said, with nothing it is at", $"gone\t{brokenPin}\t", kept.State?.Unpinned);
+        Check("... the tip", "Source code: gone was not downloaded, as its site does not give it out (a private repository, or one deleted).",
+            RowMark.UnpinnedText("gone", brokenPin, string.Empty));
+        SourceResult retried = SourceSync.SyncFromAsync(Url(broken), variables, brokenFolder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("... tried again on the next sync, still said", $"UpToDate||gone\t{brokenPin}\t", $"{retried.Outcome}|{retried.Error}|{retried.State?.Unpinned}");
+
+        // The site gives it out again: the next sync downloads it, nothing to say.
+        Git(broken, "config", "-f", ".gitmodules", "submodule.gone.url", Url(ok));
+        Git(broken, "commit", "-q", "-am", "back");
+        SourceResult whole = SourceSync.SyncFromAsync(Url(broken), variables, brokenFolder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("given out again: downloaded, nothing to say", $"Updated||{brokenPin}|",
+            $"{whole.Outcome}|{whole.Error}|{Git(Path.Combine(brokenSource, "gone"), "rev-parse", "HEAD")}|{whole.State?.Unpinned}");
+
+        SourceSync.DeleteTree(root);
+    }
+
+    /// <summary>Names Windows does not allow, as Git for Windows judges them, and the patterns that leave them out.</summary>
+    private static void TestUnfitNames()
+    {
+        Section("Full source code: names Windows does not allow");
+
+        foreach (string path in new[] { "src/main.c", "README.md", ".gitignore", "a b/c d.txt", "console.c", "auxiliary/x.h", "com10.txt",
+                     "nullable.cs", "con x.txt", "~$temp.docx", "back~up.txt", "v1.0/notes", "über/ñ.txt" })
+        {
+            Check($"fits: {path}", true, SourceSync.FitsWindows(path));
+        }
+
+        foreach (string path in new[] { "src/lib/parts*.cpp", "a?b", "x:y.txt", "q\"uote", "l<t", "g>t", "p|pe", "back\\slash",
+                     "tab\there", "dot./x", "space /x", "end.", "end ", "aux.h", "CON", "nul .txt", "Com1.log", "lpt9", "conin$",
+                     "COM¹", "dir/prn/file.c", "git~1/config", "GIT~1", "progra~1/x", "README~1.TXT" })
+        {
+            Check($"does not fit: {path.Replace("\t", "\\t", StringComparison.Ordinal)}", false, SourceSync.FitsWindows(path));
+        }
+
+        Check("pattern: * escaped", "!/src/lib/parts\\*.cpp", SourceSync.LeftOutPattern("src/lib/parts*.cpp"));
+        Check("pattern: ? [ and \\ escaped", "!/a\\?b\\[1]\\\\c", SourceSync.LeftOutPattern("a?b[1]\\c"));
+        Check("pattern: spaces at the end kept, inside left", "!/x y\\ \\ ", SourceSync.LeftOutPattern("x y  "));
+        Check("pattern: a control character, any one there", "!/a?b", SourceSync.LeftOutPattern("a\tb"));
+        Check("pattern: nothing else touched", "!/aux.h", SourceSync.LeftOutPattern("aux.h"));
+        Check("sparse file: Git-Sync's mark, everything, then each left out", SourceSync.SparseMark + "\n/*\n!/aux.h\n!/src/a\\*.c\n",
+            SourceSync.SparseFile(["aux.h", "src/a*.c"]));
+        Check("from ls-tree -z: only the ones that do not fit", "aux.h|src/a*.c",
+            string.Join('|', SourceSync.UnfitPaths("aux.h\0keep.txt\0src/a*.c\0src/b.c\0")));
+    }
+
+    /// <summary>
+    /// A project with files named as Windows does not allow: plain Git refuses
+    /// to write any of it ("invalid path"); the app clones it without them,
+    /// says which, and keeps updating it — through a newer commit with another
+    /// such file, and with the user's changes never overwritten. Local
+    /// repositories through file://, nothing downloaded.
+    /// </summary>
+    private static void TestLeftOutClone()
+    {
+        Section("Full source code: files Windows cannot hold left out");
+
+        if (SourceSync.FindGit() is not { } git)
+        {
+            Console.WriteLine("  (no Git on this computer: skipped)");
+            return;
+        }
+
+        string root = Path.Combine(AppPaths.BaseDir, "Unfit");
+
+        if (Directory.Exists(root))
+        {
+            SourceSync.DeleteTree(root);
+        }
+
+        // The project side needs Git's protection off: that is how such a
+        // commit is made at all on Windows (on Linux it is an ordinary file).
+        string Git(string folder, bool unprotected, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(git)
+            {
+                WorkingDirectory = folder,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            string[] settings = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"];
+
+            foreach (string argument in settings.Concat(unprotected ? ["-c", "core.protectNTFS=false"] : []).Concat(arguments))
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            using Process process = Process.Start(start)!;
+            string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            return output.Trim();
+        }
+
+        string project = Path.Combine(root, "project");
+        Directory.CreateDirectory(project);
+        Git(project, false, "init", "-q", "-b", "main");
+
+        // A file on disk, and names Windows refuses only in the index, pointing at its content.
+        void Commit(string message, string[] files, string[] unfit)
+        {
+            foreach (string file in files)
+            {
+                File.WriteAllText(Path.Combine(project, file), message);
+                Git(project, true, "add", file);
+            }
+
+            if (unfit.Length > 0)
+            {
+                File.WriteAllText(Path.Combine(project, "blob.tmp"), "unfit " + message);
+                string blob = Git(project, true, "hash-object", "-w", "blob.tmp");
+                File.Delete(Path.Combine(project, "blob.tmp"));
+
+                foreach (string name in unfit)
+                {
+                    Git(project, true, "update-index", "--add", "--cacheinfo", $"100644,{blob},{name}");
+                }
+            }
+
+            Git(project, true, "commit", "-q", "-m", message);
+        }
+
+        Commit("first", ["keep.txt"], ["src/a*.c", "aux.h"]);
+
+        string url = "file:///" + project.Replace('\\', '/');
+        Dictionary<string, string> variables = SourceSync.GitEnvironment(SiteOf("github.com"));
+        string Sources(string folder) => Path.Combine(folder, "Source");
+        List<string> OnDisk(string folder) =>
+            [.. Directory.EnumerateFiles(Sources(folder), "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetRelativePath(Sources(folder), f).Replace('\\', '/'))
+                .Where(f => !f.StartsWith(".git/", StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal)];
+
+        string plain = Path.Combine(root, "plain");
+        Git(root, false, "clone", "-q", url, "plain");
+        Check("plain Git: no files at all", 0, Directory.EnumerateFiles(plain).Count());
+
+        string folder = Path.Combine(root, "Apps", "Project");
+        SourceResult cloned = SourceSync.SyncFromAsync(url, variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("cloned without them", "Cloned|", $"{cloned.Outcome}|{cloned.Error}");
+        Check("... the rest on disk", "keep.txt", string.Join('|', OnDisk(folder)));
+        Check("... and said which", "aux.h|src/a*.c", string.Join('|', cloned.State?.LeftOutPaths ?? []));
+        Check("... no Source.part left", false, Directory.Exists(Path.Combine(folder, "Source.part")));
+        Check("the clone clean for the user's Git, its protection on", string.Empty, Git(Sources(folder), false, "status", "--porcelain"));
+        Check("... its protection not written into the clone", string.Empty, Git(Sources(folder), false, "config", "--local", "--get", "core.protectNTFS"));
+
+        // A newer commit with another such file: plain Git refuses the whole update.
+        // (Not "b:c.txt" at the top: Git takes "b:" for a drive and refuses it even without its protection.)
+        Commit("second", ["new.txt"], ["notes/b:c.txt"]);
+        SourceResult second = SourceSync.SyncFromAsync(url, variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("updated through a commit with another", "Updated|", $"{second.Outcome}|{second.Error}");
+        Check("... at the site's commit", Git(project, false, "rev-parse", "HEAD"), second.State?.Commit);
+        Check("... its new file there", "keep.txt|new.txt", string.Join('|', OnDisk(folder)));
+        Check("... all three said", "aux.h|notes/b:c.txt|src/a*.c", string.Join('|', second.State?.LeftOutPaths ?? []));
+        Check("... the clone still clean for the user's Git", string.Empty, Git(Sources(folder), false, "status", "--porcelain"));
+
+        // An ordinary commit: the ordinary update, as for any clone.
+        Commit("third", ["keep.txt"], []);
+        SourceResult third = SourceSync.SyncFromAsync(url, variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("an ordinary commit: updated", "Updated|third", $"{third.Outcome}|{File.ReadAllText(Path.Combine(Sources(folder), "keep.txt"))}");
+        Check("... still said", "aux.h|notes/b:c.txt|src/a*.c", string.Join('|', third.State?.LeftOutPaths ?? []));
+        Check("... still clean: none of them dropped from the index", string.Empty, Git(Sources(folder), false, "status", "--porcelain"));
+
+        // The user's change in the clone and a commit bringing one more: never overwritten.
+        File.WriteAllText(Path.Combine(Sources(folder), "keep.txt"), "mine");
+        Commit("fourth", ["keep.txt"], ["d?.txt"]);
+        SourceResult kept = SourceSync.SyncFromAsync(url, variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("the user's change: not updated", SourceOutcome.Failed, kept.Outcome);
+        Check("... and why", true, kept.Error.Contains("local changes", StringComparison.Ordinal));
+        Check("... the change kept, the clone where it was", $"mine|{third.State?.Commit}",
+            $"{File.ReadAllText(Path.Combine(Sources(folder), "keep.txt"))}|{kept.State?.Commit}");
+
+        // An ordinary project: nothing of this.
+        string other = Path.Combine(root, "other");
+        Directory.CreateDirectory(other);
+        Git(other, false, "init", "-q", "-b", "main");
+        File.WriteAllText(Path.Combine(other, "a.txt"), "a");
+        Git(other, false, "add", ".");
+        Git(other, false, "commit", "-q", "-m", "a");
+        string otherFolder = Path.Combine(root, "Apps", "Other");
+        SourceResult ordinary = SourceSync.SyncFromAsync("file:///" + other.Replace('\\', '/'), variables, otherFolder, null, CancellationToken.None)
+            .GetAwaiter().GetResult();
+        Check("an ordinary project: cloned, nothing left out, no sparse checkout", "Cloned||False",
+            $"{ordinary.Outcome}|{ordinary.State?.LeftOut}|{File.Exists(Path.Combine(Sources(otherFolder), ".git", "info", "sparse-checkout"))}");
+
+        // A clone that fails for another reason still fails, and leaves nothing.
+        string missingFolder = Path.Combine(root, "Apps", "Missing");
+        SourceResult missing = SourceSync.SyncFromAsync("file:///" + Path.Combine(root, "nowhere").Replace('\\', '/'), variables, missingFolder, null,
+            CancellationToken.None).GetAwaiter().GetResult();
+        Check("a repository that is not there: failed, nothing left", "Failed|False|False",
+            $"{missing.Outcome}|{Directory.Exists(Sources(missingFolder))}|{Directory.Exists(Path.Combine(missingFolder, "Source.part"))}");
+
+        SourceSync.DeleteTree(root);
+    }
 
     private static void TestSearch()
     {
@@ -3805,8 +4888,10 @@ internal static class Tests
                 {
                     Release again = await ApiClient.GetReleaseAsync(site, repo, latest.ToVersion());
                     Check($"{site.Host} {path}: fetched again by tag", latest.Tag, again.Tag);
-                    Require($"{site.Host} {path}: has files", again.Files.Count > 0);
-                    Console.WriteLine($"       {latest.Tag}  {latest.Date:yyyy-MM-dd}  {again.Files.Count} file(s), first: {again.Files[0].Name}");
+                    // A release with no files of its own offers its archives with the setting only.
+                    List<ReleaseFile> offered = again.Offered(showSource: true);
+                    Require($"{site.Host} {path}: has files", offered.Count > 0);
+                    Console.WriteLine($"       {latest.Tag}  {latest.Date:yyyy-MM-dd}  {offered.Count} file(s), first: {offered[0].Name}");
 
                     byte[]? readme = await ApiClient.GetReadmeAsync(site, repo, latest.Tag);
                     Require($"{site.Host} {path}: README.md at that version", readme is { Length: > 0 });
@@ -4042,5 +5127,50 @@ internal static class Tests
         {
             Check("Git-Sync's newest release", "no error", error.Message);
         }
+
+        // ----- the full source code, cloned and updated with Git -----
+
+        async Task Clone(Site site, string path)
+        {
+            var repo = new Repo { Name = path, Path = path };
+            string folder = Path.Combine(AppPaths.BaseDir, "TestClones", path.Replace('/', '_'));
+
+            if (Directory.Exists(folder))
+            {
+                SourceSync.DeleteTree(folder);
+            }
+
+            SourceResult first = await SourceSync.SyncAsync(site, repo, folder, null, CancellationToken.None);
+            Check($"{site.Host} {path}: cloned", "Cloned " + string.Empty, first.Outcome + " " + first.Error);
+            // 40 characters, or 64 for a repository in SHA-256 (forgejo/.profile on Codeberg is one).
+            Require($"{site.Host} {path}: a commit", first.State?.Commit.Length is 40 or 64);
+            Require($"{site.Host} {path}: its branch", first.State?.Branch.Length > 0);
+            Require($"{site.Host} {path}: no half clone left", !Directory.Exists(Path.Combine(folder, "Source.part")));
+            Console.WriteLine($"       {first.State?.Branch} @ {first.State?.Short}  {first.State?.Date:yyyy-MM-dd}");
+
+            // What Refresh does: asks, downloads nothing.
+            (string? head, string checkError) = await SourceSync.CheckAndRecordAsync(site, repo, CancellationToken.None);
+            Check($"{site.Host} {path}: Refresh's check finds the clone's commit", first.State?.Commit + "|", head + "|" + checkError);
+
+            SourceResult again = await SourceSync.SyncAsync(site, repo, folder, null, CancellationToken.None);
+            Check($"{site.Host} {path}: synced again, nothing new", SourceOutcome.UpToDate, again.Outcome);
+            Check($"{site.Host} {path}: same commit", first.State?.Commit, again.State?.Commit);
+
+            // A Source folder that is some other repository's clone is left alone.
+            SourceResult other = await SourceSync.SyncAsync(site, new Repo { Path = path + "-other" }, folder, null, CancellationToken.None);
+            Check($"{site.Host} {path}: another repository's clone left alone", SourceOutcome.Failed, other.Outcome);
+
+            SourceSync.DeleteTree(folder);
+        }
+
+        await Clone(github, "octocat/Hello-World");
+        await Clone(codeberg, "forgejo/.profile");
+
+        // A repository that is not there: Git's own answer, no half clone.
+        string missing = Path.Combine(AppPaths.BaseDir, "TestClones", "missing");
+        SourceResult nothing = await SourceSync.SyncAsync(github, new Repo { Path = "octocat/no-such-repository-here" }, missing, null, CancellationToken.None);
+        Check("missing repository: failed", SourceOutcome.Failed, nothing.Outcome);
+        Console.WriteLine($"       {nothing.Error}");
+        Require("missing repository: no folder left", !Directory.Exists(Path.Combine(missing, "Source.part")) && !Directory.Exists(Path.Combine(missing, "Source")));
     }
 }

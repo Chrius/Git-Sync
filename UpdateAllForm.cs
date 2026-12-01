@@ -25,6 +25,9 @@ internal sealed class UpdateAllForm : Form
     {
         public Repo Repo { get; } = repo;
         public Site? Site { get; } = site;
+
+        /// <summary>Its release is as it should be: only the source code has something to bring (no files to choose).</summary>
+        public bool SourceOnly { get; } = VersionState.StatusOf(repo) != RepoStatus.Update;
         public Step Step { get; set; } = Step.Pending;
 
         /// <summary>Why it failed, or the warnings of a download that worked (old files in use).</summary>
@@ -62,9 +65,13 @@ internal sealed class UpdateAllForm : Form
     /// <summary>True when at least one repo was updated, so the main list reloads.</summary>
     internal bool AnyUpdated { get; private set; }
 
-    internal UpdateAllForm(IReadOnlyList<Repo> repos, IReadOnlyList<Site> sites, IReadOnlyList<FilterFolder> filters)
+    /// <summary>Whether a repo's full source code follows its update; off when Git is missing and the user went on without it.</summary>
+    private readonly bool _withSource;
+
+    internal UpdateAllForm(IReadOnlyList<Repo> repos, IReadOnlyList<Site> sites, IReadOnlyList<FilterFolder> filters, bool withSource = true)
     {
         _filters = filters;
+        _withSource = withSource;
         _items = [.. repos.Select(r => new Item(r, sites.FirstOrDefault(s => s.Id == r.SiteId)))];
         _downloads = new DownloadQueue<Item>(DownloadAsync);
         _downloads.Drained += (_, _) => OnDownloadsDone();
@@ -84,7 +91,10 @@ internal sealed class UpdateAllForm : Form
         int width = ClientSize.Width - (2 * Edge);
 
         Controls.Add(DarkControls.CreateLabel(
-            _items.Count == 1 ? "1 repository has a new version:" : $"{_items.Count} repositories have a new version:",
+            // "A new version" is not what a repo with only source code to bring has.
+            _items.Any(i => i.SourceOnly)
+                ? _items.Count == 1 ? "1 repository has updates:" : $"{_items.Count} repositories have updates:"
+                : _items.Count == 1 ? "1 repository has a new version:" : $"{_items.Count} repositories have a new version:",
             Edge, 12));
 
         var queueFrame = new Panel
@@ -188,6 +198,13 @@ internal sealed class UpdateAllForm : Form
 
     private static string Describe(VersionRef? version) => version is null ? "—" : version.DisplayTag;
 
+    /// <summary>"source code  7fd1a60  →  1a2b3c4", or "not downloaded" before the first clone.</summary>
+    private static string DescribeSource(Repo repo)
+    {
+        string latest = repo.SourceLatest is { Length: > 7 } commit ? commit[..7] : "newest";
+        return repo.Source is { } source ? $"source code  {source.Short}  →  {latest}" : $"source code  not downloaded  →  {latest}";
+    }
+
     private async Task ShowItemAsync(int index)
     {
         _index = index;
@@ -218,6 +235,18 @@ internal sealed class UpdateAllForm : Form
         _queue.Invalidate();
 
         VersionRef? target = VersionState.Target(item.Repo);
+
+        if (item.SourceOnly)
+        {
+            _title.Text = $"{item.Repo.Name}:  {DescribeSource(item.Repo)}";
+            _files.SetMessage(item.Repo.Source is null
+                ? "Only the full source code: it is downloaded with Git."
+                : "Only the full source code has new commits: they are downloaded with Git.");
+            _ignore.Enabled = true;
+            _update.Enabled = item.Site is not null;
+            return;
+        }
+
         _title.Text = $"{item.Repo.Name}:  {Describe(item.Repo.Current)}  →  {Describe(target)}";
 
         if (item.Site is null || target is null)
@@ -248,7 +277,7 @@ internal sealed class UpdateAllForm : Form
 
         if (files.Count == 0)
         {
-            Fail(item, "This version has no files to download.");
+            Fail(item, release.OnlySource ? Release.OnlySourceText : "This version has no files to download.");
             return;
         }
 
@@ -274,15 +303,15 @@ internal sealed class UpdateAllForm : Form
     /// <summary>Puts the chosen files in the download queue and moves on to the next repo at once.</summary>
     private async Task UpdateAsync()
     {
-        if (_index < 0 || _index >= _items.Count || _release is null)
+        if (_index < 0 || _index >= _items.Count)
         {
             return;
         }
 
         Item item = _items[_index];
-        List<ReleaseFile> chosen = _files.CheckedFiles;
+        List<ReleaseFile> chosen = item.SourceOnly ? [] : _files.CheckedFiles;
 
-        if (chosen.Count == 0 || item.Site is null)
+        if (item.Site is null || (!item.SourceOnly && (_release is null || chosen.Count == 0)))
         {
             return;
         }
@@ -308,8 +337,9 @@ internal sealed class UpdateAllForm : Form
         // Ignore often means this version is not wanted at all (the repo put
         // out something unrelated, or a broken build). Asked, then, whether to
         // stay on the version on disk: pinned there, it is not offered as an
-        // update again; otherwise it is only skipped this time.
-        if (item.Repo.Current is { } current)
+        // update again; otherwise it is only skipped this time. Not for the
+        // source code alone: there is no version to stay on.
+        if (!item.SourceOnly && item.Repo.Current is { } current)
         {
             DialogResult answer = DarkMessageBox.Show(this,
                 $"Stay on {current.DisplayTag} for \"{item.Repo.Name}\"?\n\n"
@@ -361,15 +391,52 @@ internal sealed class UpdateAllForm : Form
             // Read now, not when Update was clicked: Current and its files may
             // have changed since the list was built.
             Repo fresh = RepoStore.Get(item.Repo.Id) ?? item.Repo;
-            DownloadOutcome outcome = await Downloader.DownloadAsync(
-                item.Site!, fresh, _filters, item.Release!, item.Chosen, progress, cancel);
+            var problems = new List<string>();
+
+            // Only the source code: no release files to fetch.
+            if (!item.SourceOnly)
+            {
+                DownloadOutcome outcome = await Downloader.DownloadAsync(
+                    item.Site!, fresh, _filters, item.Release!, item.Chosen, progress, cancel);
+                problems.AddRange(outcome.Warnings);
+            }
+
+            // The full source code after the files, when this repo downloads it.
+            if (_withSource && SourceSync.Wanted(fresh))
+            {
+                var sourceProgress = new Progress<double>(fraction =>
+                {
+                    if (!finished)
+                    {
+                        item.Progress = new DownloadProgress(fraction, 0, Source: true);
+                        ShowDownloadStatus();
+                    }
+                });
+
+                item.Progress = new DownloadProgress(null, 0, Source: true);
+                ShowDownloadStatus();
+
+                SourceResult source = await SourceSync.SyncAndRecordAsync(
+                    item.Site!, RepoStore.Get(fresh.Id) ?? fresh, _filters, sourceProgress, cancel);
+
+                if (source.Outcome == SourceOutcome.Failed)
+                {
+                    // With nothing else to update, the source failing is the update failing.
+                    if (item.SourceOnly)
+                    {
+                        throw new ApiException("Source code: " + source.Error);
+                    }
+
+                    problems.Add("Source code: " + source.Error);
+                }
+            }
 
             item.Step = Step.Updated;
             AnyUpdated = true;
 
-            if (outcome.Warnings.Count > 0)
+            if (problems.Count > 0)
             {
-                item.Problem = string.Join(" ", outcome.Warnings);
+                item.Problem = string.Join(" ", problems);
                 ShowProblem(item, Theme.Amber);
             }
         }
@@ -421,7 +488,9 @@ internal sealed class UpdateAllForm : Form
 
         if (_downloading is { Progress: var progress } item)
         {
-            _status.Text = $"Downloading {item.Repo.Name}: {Amount(progress)}{more}";
+            _status.Text = progress?.Source == true
+                ? $"Updating the source code of {item.Repo.Name}: {Amount(progress)}{more}"
+                : $"Downloading {item.Repo.Name}: {Amount(progress)}{more}";
             _progress.Value = progress?.Fraction ?? 0;
         }
         else
@@ -521,14 +590,14 @@ internal sealed class UpdateAllForm : Form
 
         TextRenderer.DrawText(e.Graphics, item.Repo.Name, _queue.Font, name, Theme.Text, Flags);
         TextRenderer.DrawText(e.Graphics,
-            $"{Describe(item.Repo.Current)}  →  {Describe(VersionState.Target(item.Repo))}",
+            item.SourceOnly ? DescribeSource(item.Repo) : $"{Describe(item.Repo.Current)}  →  {Describe(VersionState.Target(item.Repo))}",
             _queue.Font, versions, Theme.DimText, Flags);
 
         (string text, Color color) = item.Step switch
         {
-            Step.Choosing => ("Choose files", Theme.Text),
+            Step.Choosing => (item.SourceOnly ? "Ready" : "Choose files", Theme.Text),
             Step.Waiting => ("Waiting", Theme.Text),
-            Step.Downloading => ("Downloading " + Amount(item.Progress), Theme.AccentHover),
+            Step.Downloading => ((item.Progress?.Source == true ? "Source code " : "Downloading ") + Amount(item.Progress), Theme.AccentHover),
             // Old files that could not be deleted: the line's tooltip says which.
             Step.Updated when item.Problem.Length > 0 => ("Updated", Theme.Amber),
             Step.Updated => ("Updated", Theme.Success),

@@ -55,9 +55,10 @@ internal static class OldFolder
 
     /// <summary>
     /// Moves every file and folder in <paramref name="folder"/> into Old,
-    /// except Old itself, README.md (the new version's replaces it) and the
-    /// paths in <paramref name="stay"/> — the ".part" files of the download
-    /// under way. Something that cannot be moved (open in another program)
+    /// except Old itself, README.md (the new version's replaces it), the
+    /// Source clone (<see cref="SourceSync"/>: not a version, and kept current
+    /// by Git) and the paths in <paramref name="stay"/> — the ".part" files of
+    /// the download under way. Something that cannot be moved (open in another program)
     /// stays where it is, with a warning; the update goes on.
     /// </summary>
     /// <param name="otherRepos">
@@ -81,7 +82,7 @@ internal static class OldFolder
         };
 
         List<string> entries = [.. Directory.EnumerateFileSystemEntries(folder)
-            .Where(e => !staying.Contains(Path.GetFullPath(e)) && !IsReadme(e) && !IsWindowsMetadata(e)
+            .Where(e => !staying.Contains(Path.GetFullPath(e)) && !IsReadme(e) && !IsWindowsMetadata(e) && !IsSourceFolder(e)
                 && !DownloadPaths.HoldsAny(e, otherRepos ?? []))];
 
         if (entries.Count == 0)
@@ -126,6 +127,12 @@ internal static class OldFolder
 
     private static bool IsReadme(string path) =>
         string.Equals(Path.GetFileName(path), Readme, StringComparison.OrdinalIgnoreCase) && File.Exists(path);
+
+    /// <summary>The Source clone, or one being made ("Source.part"): both are Git's, never a previous version.</summary>
+    private static bool IsSourceFolder(string path) =>
+        Directory.Exists(path)
+        && (string.Equals(Path.GetFileName(path), SourceSync.FolderName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Path.GetFileName(path), SourceSync.FolderName + ".part", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// desktop.ini and Thumbs.db: hidden system files Windows keeps for the

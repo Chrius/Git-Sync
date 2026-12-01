@@ -4,7 +4,8 @@ namespace GitSync;
 /// <param name="Fraction">0 to 1 over all the files, or null while the server does not say how big the file is
 /// (GitHub's source archives are generated on the fly and come without a size).</param>
 /// <param name="Bytes">Received so far of the current file.</param>
-internal readonly record struct DownloadProgress(double? Fraction, long Bytes);
+/// <param name="Source">Git cloning or updating the full source code, not a file arriving.</param>
+internal readonly record struct DownloadProgress(double? Fraction, long Bytes, bool Source = false);
 
 /// <summary>What a finished download left behind.</summary>
 /// <param name="Files">New files, relative to the exe.</param>
@@ -206,7 +207,7 @@ internal static class Downloader
 
     /// <summary>
     /// The version to record as Current. Picking only the source archives of a
-    /// release that has files of its own (possible with "Show source code")
+    /// release that has files of its own (possible with "Show source code with releases")
     /// leaves the source on disk, not the release, so Current gets the SOURCE
     /// mark. It is still the same version: no update is offered for it.
     /// </summary>

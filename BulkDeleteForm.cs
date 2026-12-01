@@ -29,7 +29,7 @@ internal static class RepoDeletion
     internal static FilesChoice? Run(
         IWin32Window owner, IReadOnlyList<Repo> repos, IReadOnlyList<FilterFolder> filters, string caption, Action deleteRepos)
     {
-        List<Repo> withFiles = [.. repos.Where(RepoRemoval.HasDownloads)];
+        List<Repo> withFiles = [.. repos.Where(r => RepoRemoval.HasDownloads(r, filters))];
         FilesChoice choice = FilesChoice.NoneDownloaded;
 
         if (withFiles.Count > 0)

@@ -3,7 +3,8 @@ using System.Globalization;
 namespace GitSync;
 
 /// <summary>The "Automation" settings: whether to check by itself, how often, and when everything was last checked.</summary>
-internal sealed record AutoCheckSettings(bool Enabled, int Minutes, DateTimeOffset? LastFullCheck);
+/// <param name="CheckSource">"Also check the source code": each automatic check also updates the source code cloned with Git.</param>
+internal sealed record AutoCheckSettings(bool Enabled, int Minutes, DateTimeOffset? LastFullCheck, bool CheckSource = false);
 
 /// <summary>
 /// Rules of the automatic check. The period counts from the last time every
@@ -28,6 +29,7 @@ internal static class AutoCheck
     private const string EnabledKey = "AutoCheck";
     private const string MinutesKey = "AutoCheckMinutes";
     private const string LastKey = "LastFullCheck";
+    private const string SourceKey = "AutoCheckSource";
 
     /// <summary>A saved period, or the default when it is missing or not one of the choices.</summary>
     internal static int ParseMinutes(string? text) =>
@@ -54,10 +56,14 @@ internal static class AutoCheck
         return new AutoCheckSettings(
             PreferenceStore.Get(EnabledKey) == "1",
             ParseMinutes(PreferenceStore.Get(MinutesKey)),
-            last);
+            last,
+            PreferenceStore.Get(SourceKey) == "1");
     }
 
     internal static void SetEnabled(bool enabled) => PreferenceStore.Set(EnabledKey, enabled ? "1" : "0");
+
+    /// <summary>"Also check the source code" (Automation tab). Off until it is ticked: a check stays releases only.</summary>
+    internal static void SetCheckSource(bool on) => PreferenceStore.Set(SourceKey, on ? "1" : "0");
 
     internal static void SetMinutes(int minutes) =>
         PreferenceStore.Set(MinutesKey, ParseMinutes(minutes.ToString(CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture));
