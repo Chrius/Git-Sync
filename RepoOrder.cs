@@ -15,19 +15,28 @@ internal enum RepoOrder
     /// Repos pinned to a version other than Latest first, then by name. A pin
     /// on the Latest version itself changes nothing, so it is not singled out.
     /// </summary>
-    SelectedFirst
+    SelectedFirst,
+
+    /// <summary>
+    /// Repos with "Ignore on refresh" or "Ignore source on refresh" ticked
+    /// first, then by name. The second counts only while the Files tab's
+    /// setting downloads every repository's source code: without it the box
+    /// is hidden and changes nothing — the grey X goes by the same rule.
+    /// </summary>
+    IgnoredFirst
 }
 
 internal static class RepoSorting
 {
-    internal static List<Repo> Sort(IEnumerable<Repo> repos, RepoOrder order)
+    /// <param name="everyRepo">Whether the Files tab's setting downloads every repository's source code.</param>
+    internal static List<Repo> Sort(IEnumerable<Repo> repos, RepoOrder order, bool everyRepo = false)
     {
         // Within each group, by name without its leading article. The fixed
         // culture keeps the order the same on any machine. The full name, then
         // the id, break ties ("The Witcher" and "Witcher"), so rows never swap
         // places from one redraw to the next.
         return [.. repos
-            .OrderBy(r => InFirstGroup(r, order) ? 0 : 1)
+            .OrderBy(r => InFirstGroup(r, order, everyRepo) ? 0 : 1)
             .ThenBy(r => SortKey(r.Name), StringComparer.InvariantCultureIgnoreCase)
             .ThenBy(r => r.Name, StringComparer.InvariantCultureIgnoreCase)
             .ThenBy(r => r.Id)];
@@ -60,12 +69,13 @@ internal static class RepoSorting
         return trimmed;
     }
 
-    private static bool InFirstGroup(Repo repo, RepoOrder order) => order switch
+    private static bool InFirstGroup(Repo repo, RepoOrder order, bool everyRepo) => order switch
     {
         RepoOrder.NotDownloadedFirst => repo.Current is null,
         RepoOrder.UpdatesFirst => VersionState.StatusOf(repo) == RepoStatus.Update,
         RepoOrder.SelectedFirst => repo.Selected is { } selected
             && (repo.Latest is not { } latest || !VersionState.SameVersion(selected, latest)),
+        RepoOrder.IgnoredFirst => repo.IgnoreOnRefresh || RowMark.SourceIgnored(repo, everyRepo),
         _ => false
     };
 

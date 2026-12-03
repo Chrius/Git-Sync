@@ -41,9 +41,11 @@ folders of your own, and downloads the releases you pick.
   all repositories or the selected folder: the source code is only checked for new commits
   there, and downloaded with the repository's Download / Update button or Update All. Needs
   [Git](https://git-scm.com) installed; without it, Git-Sync asks whether to go on with the
-  releases only. A clone you changed is never updated over your changes. A file named as
-  Windows does not allow (`a*.c`, `notes:1.txt`, `aux.h`), which stops plain Git from writing
-  any of the project, is left out of the clone instead, and the grey ✕ names it.
+  releases only. A clone you changed is never updated over your changes. When a project's
+  history is rewritten on its site, the clone follows it, unless it has commits of your own. A file named as
+  Windows does not allow (`a*.c`, `notes:1.txt`, `aux.h`), in the project or in one of its
+  submodules, which stops plain Git from writing any of it, is left out of the clone
+  instead, and the grey ✕ names it.
 - **Automatic checks.** Settings → Automation can check every repository on its own, every
   30 minutes to 12 hours, and the source code too if you like.
 - **Export and import.** Settings → Data saves your repositories and their folders to a JSON

@@ -40,7 +40,8 @@ internal sealed class MainForm : Form
         (RepoOrder.Name, "Name"),
         (RepoOrder.NotDownloadedFirst, "Not Downloaded on Top"),
         (RepoOrder.UpdatesFirst, "Updates on Top"),
-        (RepoOrder.SelectedFirst, "Selected on Top")
+        (RepoOrder.SelectedFirst, "Selected on Top"),
+        (RepoOrder.IgnoredFirst, "Ignored on Top")
     ];
 
     private RepoOrder _order = RepoOrder.Name;
@@ -431,7 +432,7 @@ internal sealed class MainForm : Form
                 ? $"No repositories in \"{folder.Name}\"."
                 : "No repositories yet. Click + to add one.";
 
-        _list.ShowRepos(RepoSorting.Sort(shown, _order), _downloads, empty, keepScroll);
+        _list.ShowRepos(RepoSorting.Sort(shown, _order, RepoRow.FullSourceForAll), _downloads, empty, keepScroll);
         UpdateSummary();
     }
 

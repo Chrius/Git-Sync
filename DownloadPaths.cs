@@ -430,7 +430,7 @@ internal static partial class DownloadPaths
 
     /// <summary>
     /// "&lt;repo&gt;-source.zip" (or ".tar.gz"). The version is not in it: like
-    /// every file, it gets the version at the end when saved ("rea-source (v1.0).zip").
+    /// every file, it gets the version at the end when saved ("sample-source (v1.0).zip").
     /// </summary>
     internal static string SourceFileName(string repoPath, string extension = ".zip") =>
         $"{SafeName(RepoAddress.LastSegment(repoPath))}-source{extension}";

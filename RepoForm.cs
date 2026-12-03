@@ -741,7 +741,7 @@ internal sealed class RepoForm : Form
         {
             Warn(site.Type == ApiType.GitLab
                     ? "Enter the project's path, like group/project, or paste its address."
-                    : "Enter the repository as owner/repo, like morluto/rea, or paste its address.",
+                    : "Enter the repository as owner/repo, like octocat/Hello-World, or paste its address.",
                 _repository);
             return;
         }

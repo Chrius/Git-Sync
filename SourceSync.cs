@@ -589,7 +589,7 @@ internal static partial class SourceSync
         }
 
         // Failed for something other than a submodule its site does not give
-        // out (those are left empty, see OneByOneAsync): none, rather than
+        // out (those are left empty, see EachAsync): none, rather than
         // half of one.
         if (run.Exit != 0)
         {
@@ -617,6 +617,9 @@ internal static partial class SourceSync
                 + "Move it away to download the source code.");
         }
 
+        // Where the site's branch was when the clone last fetched it: after the
+        // fetch, it tells a history rewritten on the site from commits of the user's.
+        string? lastFetched = await RevisionAsync(git, target, "@{u}", variables, cancel);
         GitRun pull;
 
         if (LeavesOut(target))
@@ -649,10 +652,29 @@ internal static partial class SourceSync
             }
         }
 
+        // Not a fast-forward: the site rewrote the branch's history (force-pushed,
+        // or moved part of it to another repository), or the clone has commits
+        // of the user's. With nothing of the user's — the clone where the site's
+        // branch was at some fetch, or behind it (FetchedBeforeAsync) — it
+        // follows the site's new history, keeping uncommitted changes of the
+        // user's ("reset --keep" refuses when one is in a file the new history
+        // changes).
+        if (pull.Exit != 0 && lastFetched is not null && !await IsAncestorAsync(git, target, "HEAD", "@{u}", variables, cancel))
+        {
+            if (!await FetchedBeforeAsync(git, target, lastFetched, variables, cancel))
+            {
+                return new SourceResult(SourceOutcome.Failed, before,
+                    "The clone has commits of its own that its site does not have, so it was not updated over them.");
+            }
+
+            bool leaving = await LeaveOutUnfitAsync(git, target, "@{u}", variables, cancel) || LeavesOut(target);
+            string[] reset = ["reset", "--keep", "@{u}"];
+            pull = await RunAsync(git, target, leaving ? [.. Unprotected, .. reset] : reset, variables, report, cancel);
+        }
+
         if (pull.Exit != 0)
         {
-            // Changes of the user's in the clone, or a history rewritten on
-            // the site: never overwritten.
+            // Changes of the user's in the clone: never overwritten.
             return new SourceResult(SourceOutcome.Failed, before, ErrorOf(pull.Output));
         }
 
@@ -759,7 +781,33 @@ internal static partial class SourceSync
     internal static string SparseFile(IEnumerable<string> leftOut) =>
         string.Join('\n', leftOut.Select(LeftOutPattern).Prepend("/*").Prepend(SparseMark)) + "\n";
 
-    private static string SparseFilePath(string clone) => Path.Combine(clone, ".git", "info", "sparse-checkout");
+    private static string SparseFilePath(string clone) => Path.Combine(GitFolder(clone), "info", "sparse-checkout");
+
+    /// <summary>
+    /// A repository's own Git folder: its ".git", or, for a submodule, where its
+    /// ".git" file points ("gitdir: ../.git/modules/lib") — the project keeps
+    /// its submodules' Git folders inside its own.
+    /// </summary>
+    internal static string GitFolder(string repository)
+    {
+        string dotGit = Path.Combine(repository, ".git");
+
+        try
+        {
+            if (File.Exists(dotGit) && File.ReadLines(dotGit).FirstOrDefault() is { } line
+                && line.StartsWith("gitdir:", StringComparison.Ordinal))
+            {
+                string target = line["gitdir:".Length..].Trim();
+                return Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(repository, target));
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Read as a plain .git folder: the checks that follow find nothing there.
+        }
+
+        return dotGit;
+    }
 
     /// <summary>The clone leaves files out: Git-Sync's own sparse-checkout file is there.</summary>
     private static bool LeavesOut(string clone)
@@ -789,7 +837,7 @@ internal static partial class SourceSync
     private static async Task<bool> LeaveOutUnfitAsync(
         string git, string clone, string revision, Dictionary<string, string> variables, CancellationToken cancel)
     {
-        string gitFolder = Path.Combine(clone, ".git");
+        string gitFolder = GitFolder(clone);
 
         if (!Directory.Exists(gitFolder))
         {
@@ -811,6 +859,91 @@ internal static partial class SourceSync
         return true;
     }
 
+    /// <summary>The commit a revision names ("@{u}", the branch as last fetched); null when there is none.</summary>
+    private static async Task<string?> RevisionAsync(
+        string git, string repository, string revision, Dictionary<string, string> variables, CancellationToken cancel)
+    {
+        GitRun run = await RunAsync(git, repository, ["rev-parse", "-q", "--verify", revision + "^{commit}"], variables, null, cancel);
+        return run.Exit == 0 && run.Standard.Trim() is { Length: > 0 } commit ? commit : null;
+    }
+
+    /// <summary>
+    /// Every commit of the clone came from its site: the clone is where the
+    /// site's branch was at some fetch, or behind it. Not only at the last
+    /// one — an update that failed before (by Git-Sync, or the user's own
+    /// "git pull") has already fetched the rewritten history, and the clone
+    /// is where the branch was before that. Git logs each move of the branch
+    /// as fetched, with where it was and where it went; a fresh clone logs
+    /// nothing, but the first fetch that moves it starts with the commit the
+    /// clone came at. The log is read as a file: no Git run for each line.
+    /// </summary>
+    private static async Task<bool> FetchedBeforeAsync(
+        string git, string clone, string lastFetched, Dictionary<string, string> variables, CancellationToken cancel)
+    {
+        if (await RevisionAsync(git, clone, "HEAD", variables, cancel) is not { } head)
+        {
+            return false;
+        }
+
+        var fetched = new List<string> { lastFetched };
+        GitRun name = await RunAsync(git, clone, ["rev-parse", "--symbolic-full-name", "@{u}"], variables, null, cancel);
+        string reference = name.Standard.Trim();
+
+        if (name.Exit == 0 && reference.StartsWith("refs/", StringComparison.Ordinal))
+        {
+            string log = Path.Combine(GitFolder(clone), "logs", reference.Replace('/', Path.DirectorySeparatorChar));
+
+            try
+            {
+                if (File.Exists(log))
+                {
+                    fetched.AddRange(FetchLog(await File.ReadAllLinesAsync(log, cancel)));
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Without the log, only where the branch was last time.
+            }
+        }
+
+        List<string> known = [.. fetched.Distinct(StringComparer.OrdinalIgnoreCase).TakeLast(500)];
+
+        if (known.Contains(head, StringComparer.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Behind one of them: none of the clone's commits outside all of them.
+        GitRun outside = await RunAsync(git, clone, ["rev-list", "--count", "--ignore-missing", "HEAD", "--not", .. known], variables, null, cancel);
+        return outside.Exit == 0 && outside.Standard.Trim() == "0";
+    }
+
+    /// <summary>
+    /// The commits a reflog's lines name, in order: each line is where the
+    /// reference was, where it went, then who, when and why. The all-zero
+    /// commit of a reference just made is no commit.
+    /// </summary>
+    internal static IEnumerable<string> FetchLog(IEnumerable<string> lines)
+    {
+        foreach (string line in lines)
+        {
+            string[] parts = line.Split(' ', 3);
+
+            foreach (string commit in parts.Take(Math.Min(2, parts.Length - 1)))
+            {
+                if (commit.Length is 40 or 64 && commit.All(char.IsAsciiHexDigit) && commit.Any(c => c != '0'))
+                {
+                    yield return commit.ToLowerInvariant();
+                }
+            }
+        }
+    }
+
+    /// <summary>The first commit is the second or one of its ancestors: moving to the second loses nothing.</summary>
+    private static async Task<bool> IsAncestorAsync(
+        string git, string repository, string first, string second, Dictionary<string, string> variables, CancellationToken cancel) =>
+        (await RunAsync(git, repository, ["merge-base", "--is-ancestor", first, second], variables, null, cancel)).Exit == 0;
+
     /// <summary>The clone's branch is behind the one fetched from the site.</summary>
     private static async Task<bool> BehindUpstreamAsync(string git, string clone, Dictionary<string, string> variables)
     {
@@ -820,24 +953,45 @@ internal static partial class SourceSync
     }
 
     /// <summary>
-    /// The files the clone leaves out because Windows does not allow their
-    /// names: the ones sparse checkout keeps off the disk. Asked only of a
-    /// clone that has a sparse-checkout file, so no other pays for it.
+    /// The files the clone and its submodules leave out because Windows does
+    /// not allow their names: the ones sparse checkout keeps off the disk, a
+    /// submodule's with its path in front. Asked only of a repository that has
+    /// a sparse-checkout file, so no other pays for it.
     /// </summary>
-    private static async Task<string> LeftOutAsync(string git, string clone)
+    /// <param name="submodules">The submodules there, as "git submodule status --recursive" lists them.</param>
+    private static async Task<string> LeftOutAsync(string git, string clone, string submodules)
     {
-        if (!File.Exists(SparseFilePath(clone)))
+        var lines = new List<string>(await LeftOutHereAsync(git, clone, string.Empty));
+
+        foreach (string line in submodules.Split('\n'))
         {
-            return string.Empty;
+            // " " at the commit linked, "+" at another: both checked out ("-" is not).
+            if (line.Length > 42 && line[0] is ' ' or '+' && SubmodulePath(line) is { } path)
+            {
+                lines.AddRange(await LeftOutHereAsync(git, SubmoduleFolder(clone, path), path + "/"));
+            }
         }
 
-        GitRun files = await RunAsync(git, clone, ["ls-files", "-z", "-t"], new Dictionary<string, string>(), null, CancellationToken.None);
+        return string.Join('\n', lines);
+    }
 
-        return files.Exit != 0 ? string.Empty : string.Join('\n', files.Standard
+    private static async Task<IEnumerable<string>> LeftOutHereAsync(string git, string repository, string prefix)
+    {
+        if (!File.Exists(SparseFilePath(repository)))
+        {
+            return [];
+        }
+
+        GitRun files = await RunAsync(git, repository, ["ls-files", "-z", "-t"], new Dictionary<string, string>(), null, CancellationToken.None);
+
+        // A control character in a name (there are names with a line break)
+        // would break the list, one per line, and shows as nothing anyway.
+        return files.Exit != 0 ? [] : files.Standard
             .Split('\0', StringSplitOptions.RemoveEmptyEntries)
             .Where(entry => entry.StartsWith("S ", StringComparison.Ordinal))
             .Select(entry => entry[2..])
-            .Where(path => !FitsWindows(path)));
+            .Where(path => !FitsWindows(path))
+            .Select(path => prefix + new string([.. path.Select(c => c < ' ' ? '?' : c)]));
     }
 
     /// <summary>
@@ -855,7 +1009,7 @@ internal static partial class SourceSync
     /// Without the files ("--filter=blob:none") it was slower still, and every
     /// submodule would then need the server to read its own files later.
     ///
-    /// When that fails, the submodules go one at a time (<see cref="OneByOneAsync"/>):
+    /// When that fails, the submodules go one at a time (<see cref="EachAsync"/>):
     /// Git stops at the first that fails, and those after it are left without
     /// their commit, though nothing is wrong with them.
     /// </summary>
@@ -894,7 +1048,15 @@ internal static partial class SourceSync
         // the project moved (or one made public again) would never be reached.
         await RunAsync(git, folder, ["submodule", "sync", "--recursive", "--quiet"], variables, null, cancel);
 
-        List<string> others = [.. links.Where(link => !Gone(link)).Select(link => link.Path)];
+        // Kept out of the update all at once: those the last sync found gone,
+        // and those that leave files out — Git, with its protection of
+        // Windows paths on, drops those files from the index without a word
+        // when it moves such a submodule, and it then shows them deleted.
+        bool Apart((string Path, string Commit) link) =>
+            Gone(link) || (IsRepository(SubmoduleFolder(folder, link.Path)) && LeavesOut(SubmoduleFolder(folder, link.Path)));
+
+        List<(string Path, string Commit)> apart = [.. links.Where(Apart)];
+        List<string> others = [.. links.Except(apart).Select(link => link.Path)];
 
         if (others.Count > 0)
         {
@@ -904,112 +1066,29 @@ internal static partial class SourceSync
 
             if (shallow.Exit != 0)
             {
-                return await OneByOneAsync(git, folder, prefix, links, gone, variables, report, cancel);
+                return await EachAsync(git, folder, prefix, links, gone, variables, report, cancel);
             }
         }
 
-        foreach ((string path, _) in links.Where(Gone))
-        {
-            GitRun run = await GoneAsync(git, folder, path, variables, report, cancel);
-
-            if (run.Exit != 0)
-            {
-                // Still not given out: left empty, as before (see OneByOneAsync).
-                if (!IsRepository(SubmoduleFolder(folder, path)))
-                {
-                    continue;
-                }
-
-                return run;
-            }
-
-            GitRun nested = await SubmodulesAsync(git, SubmoduleFolder(folder, path), $"{prefix}{path}/", gone, variables, report, cancel);
-
-            if (nested.Exit != 0)
-            {
-                return nested;
-            }
-        }
-
-        return new GitRun(0, string.Empty);
+        return await EachAsync(git, folder, prefix, apart, gone, variables, report, cancel);
     }
 
     private static string SubmoduleFolder(string folder, string path) => Path.Combine(folder, path.Replace('/', Path.DirectorySeparatorChar));
 
     /// <summary>
-    /// A submodule the last sync found gone, its linked commit unchanged: one
-    /// there (at its newest commit) gets its whole repository again and its
-    /// newest commit. One not there — its site did not give it out — is tried
-    /// once more, shallow and then whole, in case it is given out now.
+    /// Submodules one at a time (<see cref="OneAsync"/>), each with its own
+    /// submodules after it: when they all go at once, Git stops at the first
+    /// that fails, and those after it are left without their commit, though
+    /// nothing is wrong with them.
     /// </summary>
-    private static async Task<GitRun> GoneAsync(
-        string git, string folder, string path, Dictionary<string, string> variables, Action<double> report, CancellationToken cancel)
-    {
-        string submodule = SubmoduleFolder(folder, path);
-
-        if (!IsRepository(submodule))
-        {
-            GitRun shallow = await RunAsync(git, folder, ["submodule", "update", "--init", "--depth", "1", "--progress", "--", path], variables, report, cancel);
-
-            if (shallow.Exit == 0 || !IsRepository(submodule))
-            {
-                return shallow;
-            }
-
-            // There now, but without the linked commit: the whole repository, then its newest.
-            await WholeAsync(git, submodule, variables, report, cancel);
-            GitRun whole = await RunAsync(git, folder, ["submodule", "update", "--init", "--progress", "--", path], variables, report, cancel);
-            return whole.Exit == 0 ? whole : await NewestAsync(git, folder, submodule, path, variables, cancel);
-        }
-
-        await WholeAsync(git, submodule, variables, report, cancel);
-        return await NewestAsync(git, folder, submodule, path, variables, cancel);
-    }
-
-    /// <summary>
-    /// The submodules of one repository, one at a time, each with its own
-    /// submodules after it. One whose commit cannot be had shallow gets its
-    /// whole linked repository, as the user asked: every branch and tag with
-    /// their history. That is enough when the server gives out only what its
-    /// branches and tags reach ("Direct fetching of that commit failed";
-    /// GitHub, GitLab and Codeberg give out any commit they still have).
-    ///
-    /// When even the whole repository lacks the commit — deleted from its
-    /// site, by a branch removed or history rewritten — it gets the newest
-    /// commit of the branch .gitmodules names, or of the site's default one,
-    /// rather than the whole project failing for it; the row then says so
-    /// (<see cref="SourceState.Unpinned"/>). One its site does not give out at
-    /// all (private, or deleted) is left empty, and said the same way.
-    /// </summary>
-    private static async Task<GitRun> OneByOneAsync(
+    private static async Task<GitRun> EachAsync(
         string git, string folder, string prefix, List<(string Path, string Commit)> links, IReadOnlySet<string> gone,
         Dictionary<string, string> variables, Action<double> report, CancellationToken cancel)
     {
         foreach ((string path, string commit) in links)
         {
             string submodule = SubmoduleFolder(folder, path);
-            GitRun run;
-
-            if (gone.Contains($"{prefix}{path}\t{commit}"))
-            {
-                run = await GoneAsync(git, folder, path, variables, report, cancel);
-            }
-            else
-            {
-                run = await RunAsync(git, folder, ["submodule", "update", "--init", "--depth", "1", "--progress", "--", path], variables, report, cancel);
-
-                if (run.Exit != 0)
-                {
-                    await WholeAsync(git, submodule, variables, report, cancel);
-                    run = await RunAsync(git, folder, ["submodule", "update", "--init", "--progress", "--", path], variables, report, cancel);
-
-                    if (run.Exit != 0 && IsRepository(submodule))
-                    {
-                        GitRun newest = await NewestAsync(git, folder, submodule, path, variables, cancel);
-                        run = newest.Exit == 0 ? newest : run;
-                    }
-                }
-            }
+            GitRun run = await OneAsync(git, folder, path, commit, gone.Contains($"{prefix}{path}\t{commit}"), variables, report, cancel);
 
             if (run.Exit != 0)
             {
@@ -1035,6 +1114,158 @@ internal static partial class SourceSync
         }
 
         return new GitRun(0, string.Empty);
+    }
+
+    /// <summary>
+    /// One submodule, at the commit the project links. Shallow first, as all
+    /// of them. When that fails with the commit there — only its checkout
+    /// failed, on names Windows does not allow — it is checked out without
+    /// those (<see cref="CheckoutAsync"/>). When the commit cannot be had
+    /// shallow, it gets its whole linked repository, as the user asked: every
+    /// branch and tag with their history, which is enough when the server
+    /// gives out only what its branches and tags reach ("Direct fetching of
+    /// that commit failed"; GitHub, GitLab and Codeberg give out any commit
+    /// they still have).
+    ///
+    /// When even the whole repository lacks the commit — deleted from its
+    /// site, by a branch removed or history rewritten — it gets the newest
+    /// commit of the branch .gitmodules names, or of the site's default one,
+    /// rather than the whole project failing for it; the row then says so
+    /// (<see cref="SourceState.Unpinned"/>). One its site does not give out at
+    /// all (private, or deleted) is left empty, and said the same way.
+    /// </summary>
+    /// <param name="gone">
+    /// The last sync found its commit gone, and the project still links it:
+    /// one there only moves to its newest commit again. One not there is
+    /// tried as any other, in case its site gives it out now.
+    /// </param>
+    private static async Task<GitRun> OneAsync(
+        string git, string folder, string path, string commit, bool gone,
+        Dictionary<string, string> variables, Action<double> report, CancellationToken cancel)
+    {
+        string submodule = SubmoduleFolder(folder, path);
+
+        if (gone && IsRepository(submodule))
+        {
+            await WholeAsync(git, submodule, variables, report, cancel);
+            return await NewestAsync(git, folder, submodule, path, variables, report, cancel);
+        }
+
+        GitRun run;
+
+        if (IsRepository(submodule) && LeavesOut(submodule))
+        {
+            // Not through Git's own update, which would drop the files left out.
+            if (await HeadIsAsync(git, submodule, commit, variables, cancel))
+            {
+                return new GitRun(0, string.Empty);
+            }
+
+            run = new GitRun(1, $"error: the submodule {path} could not be put at {commit}.");
+        }
+        else
+        {
+            run = await RunAsync(git, folder, ["submodule", "update", "--init", "--depth", "1", "--progress", "--", path], variables, report, cancel);
+
+            // Git cloned it, its checkout failed, and it already points at the
+            // commit: tried again, Git finds nothing to do and says it worked,
+            // the folder still empty. Only one with an index was checked out.
+            if (run.Exit == 0 && await HasIndexAsync(git, submodule, variables, cancel))
+            {
+                return run;
+            }
+        }
+
+        if (IsRepository(submodule))
+        {
+            if (!await HasCommitAsync(git, submodule, commit, variables, cancel))
+            {
+                await FetchCommitAsync(git, submodule, commit, variables, report, cancel);
+            }
+
+            if (await HasCommitAsync(git, submodule, commit, variables, cancel))
+            {
+                return await CheckoutAsync(git, submodule, commit, variables, report, cancel);
+            }
+
+            await WholeAsync(git, submodule, variables, report, cancel);
+        }
+        else
+        {
+            // Not cloned at all: whole this time, at the commit if its site has it.
+            GitRun whole = await RunAsync(git, folder, ["submodule", "update", "--init", "--progress", "--", path], variables, report, cancel);
+
+            if (whole.Exit == 0 || !IsRepository(submodule))
+            {
+                return whole;
+            }
+
+            run = whole;
+        }
+
+        if (await HasCommitAsync(git, submodule, commit, variables, cancel))
+        {
+            return await CheckoutAsync(git, submodule, commit, variables, report, cancel);
+        }
+
+        GitRun newest = await NewestAsync(git, folder, submodule, path, variables, report, cancel);
+        return newest.Exit == 0 ? newest : run;
+    }
+
+    private static async Task<bool> HeadIsAsync(
+        string git, string repository, string commit, Dictionary<string, string> variables, CancellationToken cancel)
+    {
+        GitRun head = await RunAsync(git, repository, ["rev-parse", "-q", "--verify", "HEAD"], variables, null, cancel);
+        return head.Exit == 0 && string.Equals(head.Standard.Trim(), commit, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<bool> HasCommitAsync(
+        string git, string repository, string commit, Dictionary<string, string> variables, CancellationToken cancel) =>
+        (await RunAsync(git, repository, ["cat-file", "-e", commit + "^{commit}"], variables, null, cancel)).Exit == 0;
+
+    /// <summary>The commit asked of the site by its hash: only that one when the repository is shallow.</summary>
+    private static async Task FetchCommitAsync(
+        string git, string repository, string commit, Dictionary<string, string> variables, Action<double> report, CancellationToken cancel)
+    {
+        GitRun shallow = await RunAsync(git, repository, ["rev-parse", "--is-shallow-repository"], variables, null, cancel);
+
+        await RunAsync(git, repository,
+            shallow.Standard.Trim() == "true" ? ["fetch", "--depth", "1", "--progress", "origin", commit] : ["fetch", "--progress", "origin", commit],
+            variables, report, cancel);
+    }
+
+    /// <summary>
+    /// A repository put at a commit (or branch) already downloaded. When that
+    /// commit has names Windows does not allow, they are left out first and
+    /// Git's protection is off for this checkout only, as for the project
+    /// itself (<see cref="LeaveOutUnfitAsync"/>). Never over the user's
+    /// changes: one already checked out is moved only when Git can do it
+    /// without them. One that never was — Git clones a submodule without its
+    /// files, then checks out the commit, and that failed — has no index yet,
+    /// and only a forced checkout writes the files of the commit it already
+    /// points at.
+    /// </summary>
+    private static async Task<GitRun> CheckoutAsync(
+        string git, string repository, string revision, Dictionary<string, string> variables, Action<double> report, CancellationToken cancel)
+    {
+        bool leaving = await LeaveOutUnfitAsync(git, repository, revision, variables, cancel);
+        bool checkedOut = await HasIndexAsync(git, repository, variables, cancel);
+
+        string[] checkout = checkedOut ? ["checkout", "--progress", "--detach", revision] : ["checkout", "--progress", "-f", "--detach", revision];
+        return await RunAsync(git, repository, leaving ? [.. Unprotected, .. checkout] : checkout, variables, report, cancel);
+    }
+
+    /// <summary>The repository was checked out once: its index is there.</summary>
+    private static async Task<bool> HasIndexAsync(
+        string git, string repository, Dictionary<string, string> variables, CancellationToken cancel)
+    {
+        if (!IsRepository(repository))
+        {
+            return false;
+        }
+
+        GitRun indexPath = await RunAsync(git, repository, ["rev-parse", "--path-format=absolute", "--git-path", "index"], variables, null, cancel);
+        return indexPath.Exit == 0 && File.Exists(indexPath.Standard.Trim());
     }
 
     /// <summary>The submodules in "git ls-files -z --stage" output: entries of mode 160000, with the commit each links.</summary>
@@ -1078,7 +1309,8 @@ internal static partial class SourceSync
     /// already checked out is moved only when Git can do it without them.
     /// </summary>
     private static async Task<GitRun> NewestAsync(
-        string git, string parent, string submodule, string path, Dictionary<string, string> variables, CancellationToken cancel)
+        string git, string parent, string submodule, string path, Dictionary<string, string> variables, Action<double> report,
+        CancellationToken cancel)
     {
         string branch = string.Empty;
         GitRun paths = await RunAsync(git, parent, ["config", "-f", ".gitmodules", "--get-regexp", @"^submodule\..*\.path$"], variables, null, cancel);
@@ -1117,14 +1349,7 @@ internal static partial class SourceSync
             target = "refs/remotes/origin/HEAD";
         }
 
-        // Git clones a submodule without its files, then checks out the
-        // commit; that failed, so there is no index yet, and only a forced
-        // checkout writes the files of the commit it already points at.
-        GitRun indexPath = await RunAsync(git, submodule, ["rev-parse", "--path-format=absolute", "--git-path", "index"], variables, null, cancel);
-        bool checkedOut = indexPath.Exit == 0 && File.Exists(indexPath.Standard.Trim());
-
-        return await RunAsync(git, submodule,
-            checkedOut ? ["checkout", "-q", "--detach", target] : ["checkout", "-q", "-f", "--detach", target], variables, null, cancel);
+        return await CheckoutAsync(git, submodule, target, variables, report, cancel);
     }
 
     /// <summary>
@@ -1165,8 +1390,16 @@ internal static partial class SourceSync
             : null;
         string name = branch.Exit == 0 ? branch.Output.Trim() : string.Empty;
 
+        string submodules = string.Empty;
+
+        if (File.Exists(Path.Combine(folder, ".gitmodules")))
+        {
+            GitRun status = await RunAsync(git, folder, ["submodule", "status", "--recursive"], none, null, CancellationToken.None);
+            submodules = status.Exit == 0 ? status.Standard : string.Empty;
+        }
+
         return new SourceState(parts[0], date, name == "HEAD" ? string.Empty : name,
-            await LeftOutAsync(git, folder), await UnpinnedAsync(git, folder));
+            await LeftOutAsync(git, folder, submodules), await UnpinnedAsync(git, folder, submodules));
     }
 
     /// <summary>
@@ -1177,24 +1410,39 @@ internal static partial class SourceSync
     /// at" (empty when not there), one per line. Asked only of a project with
     /// submodules.
     /// </summary>
-    private static async Task<string> UnpinnedAsync(string git, string clone)
+    /// <param name="submodules">"git submodule status --recursive", already asked.</param>
+    private static async Task<string> UnpinnedAsync(string git, string clone, string submodules)
     {
-        if (!File.Exists(Path.Combine(clone, ".gitmodules")))
+        if (!submodules.Split('\n').Any(line => line.StartsWith('+') || line.StartsWith('-')))
         {
             return string.Empty;
         }
 
-        var none = new Dictionary<string, string>();
-        GitRun now = await RunAsync(git, clone, ["submodule", "status", "--recursive"], none, null, CancellationToken.None);
-
-        if (now.Exit != 0 || !now.Standard.Split('\n').Any(line => line.StartsWith('+') || line.StartsWith('-')))
-        {
-            return string.Empty;
-        }
-
-        GitRun linked = await RunAsync(git, clone, ["submodule", "status", "--recursive", "--cached"], none, null, CancellationToken.None);
-        return Unpinned(now.Standard, linked.Standard);
+        GitRun linked = await RunAsync(git, clone, ["submodule", "status", "--recursive", "--cached"],
+            new Dictionary<string, string>(), null, CancellationToken.None);
+        return Unpinned(submodules, linked.Standard);
     }
+
+    /// <summary>
+    /// A line of "git submodule status": a mark, the commit, the path, and a
+    /// description in brackets when Git has one.
+    /// </summary>
+    private static (char Mark, string Commit, string Path)? StatusLine(string line)
+    {
+        line = line.TrimEnd('\r');
+        int space = line.Length < 3 ? -1 : line.IndexOf(' ', 1);
+
+        if (space < 2)
+        {
+            return null;
+        }
+
+        string path = line[(space + 1)..];
+        int description = path.LastIndexOf(" (", StringComparison.Ordinal);
+        return (line[0], line[1..space], description > 0 && path.EndsWith(')') ? path[..description] : path);
+    }
+
+    private static string? SubmodulePath(string statusLine) => StatusLine(statusLine)?.Path;
 
     /// <summary>
     /// From "git submodule status" (the commit each is at) and the same with
@@ -1205,21 +1453,7 @@ internal static partial class SourceSync
     /// </summary>
     internal static string Unpinned(string status, string cached)
     {
-        static (char Mark, string Commit, string Path)? Parse(string line)
-        {
-            line = line.TrimEnd('\r');
-            int space = line.Length < 3 ? -1 : line.IndexOf(' ', 1);
-
-            if (space < 2)
-            {
-                return null;
-            }
-
-            string path = line[(space + 1)..];
-            int description = path.LastIndexOf(" (", StringComparison.Ordinal);
-            return (line[0], line[1..space], description > 0 && path.EndsWith(')') ? path[..description] : path);
-        }
-
+        var Parse = StatusLine;
         Dictionary<string, string> linked = [];
 
         foreach (string line in cached.Split('\n'))

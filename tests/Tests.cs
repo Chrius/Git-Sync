@@ -65,6 +65,8 @@ internal static class Tests
         TestGoneSubmoduleCommit();
         TestUnfitNames();
         TestLeftOutClone();
+        TestLeftOutSubmodule();
+        TestRewrittenHistory();
         TestDownloadQueue();
         TestFileCheck();
         TestDownloadRoot();
@@ -184,12 +186,12 @@ internal static class Tests
             Check($"{text} -> path", path, match?.Path);
         }
 
-        Expect("https://github.com/morluto/rea", "github.com", "morluto/rea");
-        Expect("https://github.com/morluto/rea.git", "github.com", "morluto/rea");
-        Expect("https://www.github.com/morluto/rea/releases/tag/v1.0", "github.com", "morluto/rea");
-        Expect("github.com/morluto/rea/tree/main", "github.com", "morluto/rea");
-        Expect("git@github.com:morluto/rea.git", "github.com", "morluto/rea");
-        Expect("  https://GitHub.com/morluto/rea/  ", "github.com", "morluto/rea");
+        Expect("https://github.com/someone/sample", "github.com", "someone/sample");
+        Expect("https://github.com/someone/sample.git", "github.com", "someone/sample");
+        Expect("https://www.github.com/someone/sample/releases/tag/v1.0", "github.com", "someone/sample");
+        Expect("github.com/someone/sample/tree/main", "github.com", "someone/sample");
+        Expect("git@github.com:someone/sample.git", "github.com", "someone/sample");
+        Expect("  https://GitHub.com/someone/sample/  ", "github.com", "someone/sample");
         Expect("https://gitlab.com/group/sub/project/-/releases", "gitlab.com", "group/sub/project");
         Expect("https://gitlab.com/group/project", "gitlab.com", "group/project");
         Expect("https://codeberg.org/forgejo/forgejo/releases", "codeberg.org", "forgejo/forgejo");
@@ -199,18 +201,18 @@ internal static class Tests
         Check("unknown host -> no site", null, unknown?.Site);
         Check("unknown host -> host kept", "example.org", unknown?.Host);
         Check("unknown host -> path", "a/b", unknown?.Path);
-        Check("owner only -> nothing", null, RepoAddress.Parse("https://github.com/morluto", SampleSites));
+        Check("owner only -> nothing", null, RepoAddress.Parse("https://github.com/someone", SampleSites));
 
-        Check("bare owner/repo is not an address", false, RepoAddress.LooksLikeAddress("morluto/rea"));
-        Check("host without scheme is an address", true, RepoAddress.LooksLikeAddress("github.com/morluto/rea"));
+        Check("bare owner/repo is not an address", false, RepoAddress.LooksLikeAddress("someone/sample"));
+        Check("host without scheme is an address", true, RepoAddress.LooksLikeAddress("github.com/someone/sample"));
         Check("scheme is an address", true, RepoAddress.LooksLikeAddress("https://x.org/a/b"));
 
-        Check("normalize typed path", "morluto/rea", RepoAddress.NormalizePath(" /morluto/rea.git/ "));
-        Check("valid GitHub path", true, RepoAddress.IsValidPath("morluto/rea", ApiType.GitHub));
+        Check("normalize typed path", "someone/sample", RepoAddress.NormalizePath(" /someone/sample.git/ "));
+        Check("valid GitHub path", true, RepoAddress.IsValidPath("someone/sample", ApiType.GitHub));
         Check("GitHub path with three parts", false, RepoAddress.IsValidPath("a/b/c", ApiType.GitHub));
         Check("GitLab nested path", true, RepoAddress.IsValidPath("a/b/c", ApiType.GitLab));
         Check("path with a space", false, RepoAddress.IsValidPath("a b/c", ApiType.GitHub));
-        Check("path with one part", false, RepoAddress.IsValidPath("rea", ApiType.Gitea));
+        Check("path with one part", false, RepoAddress.IsValidPath("sample", ApiType.Gitea));
 
     }
 
@@ -218,8 +220,8 @@ internal static class Tests
     {
         Section("Links dragged onto the window");
 
-        Check("plain link", "https://github.com/morluto/rea", RepoAddress.FirstLink("https://github.com/morluto/rea"));
-        Check("UTF-16 data ends in a null", "https://github.com/morluto/rea", RepoAddress.FirstLink("https://github.com/morluto/rea\0"));
+        Check("plain link", "https://github.com/someone/sample", RepoAddress.FirstLink("https://github.com/someone/sample"));
+        Check("UTF-16 data ends in a null", "https://github.com/someone/sample", RepoAddress.FirstLink("https://github.com/someone/sample\0"));
         Check("Firefox: address then title", "https://codeberg.org/forgejo/forgejo",
             RepoAddress.FirstLink("https://codeberg.org/forgejo/forgejo\nForgejo: beyond coding"));
         Check("desktop shortcut", "https://gitlab.com/gitlab-org/cli",
@@ -227,25 +229,25 @@ internal static class Tests
         Check("spaces and blank lines around it", "https://github.com/a/b", RepoAddress.FirstLink("  \r\n  https://github.com/a/b  \r\n"));
         Check("link without a scheme", "github.com/a/b/releases", RepoAddress.FirstLink("github.com/a/b/releases"));
         Check("a sentence is not a link", null, RepoAddress.FirstLink("see https://github.com/a/b for details"));
-        Check("plain words", null, RepoAddress.FirstLink("Reverse Engineer Anything"));
+        Check("plain words", null, RepoAddress.FirstLink("Sample Project"));
         Check("nothing", null, RepoAddress.FirstLink(""));
 
         // What the drop handler does with it: site, path and the folder the window starts with.
         AddressMatch? match = RepoAddress.Parse(
-            RepoAddress.FirstLink("https://github.com/morluto/rea/releases/tag/rea-agents-6.9.0\0")!, SampleSites);
+            RepoAddress.FirstLink("https://github.com/someone/sample/releases/tag/sample-agents-6.9.0\0")!, SampleSites);
         Check("dropped release page -> site", "github.com", match?.Site?.Host);
-        Check("dropped release page -> path", "morluto/rea", match?.Path);
-        Check("folder before a name is typed", "rea", RepoAddress.SuggestFolder("", match?.Path ?? ""));
+        Check("dropped release page -> path", "someone/sample", match?.Path);
+        Check("folder before a name is typed", "sample", RepoAddress.SuggestFolder("", match?.Path ?? ""));
     }
 
     private static void TestFolderSuggestion()
     {
         Section("Folder suggestion");
 
-        Check("name + repo", "Reverse Engineer Anything - rea",
-            RepoAddress.SuggestFolder("Reverse Engineer Anything", "morluto/rea"));
-        Check("no name yet", "rea", RepoAddress.SuggestFolder("  ", "morluto/rea"));
-        Check("no repo yet", "Reverse Engineer Anything", RepoAddress.SuggestFolder("Reverse Engineer Anything", ""));
+        Check("name + repo", "Sample Project - sample",
+            RepoAddress.SuggestFolder("Sample Project", "someone/sample"));
+        Check("no name yet", "sample", RepoAddress.SuggestFolder("  ", "someone/sample"));
+        Check("no repo yet", "Sample Project", RepoAddress.SuggestFolder("Sample Project", ""));
         Check("GitLab nested", "My Tool - project", RepoAddress.SuggestFolder("My Tool", "group/sub/project"));
 
         // The name is free text; the folder must be a valid Windows name.
@@ -287,13 +289,13 @@ internal static class Tests
         Check("valid name", true, DownloadPaths.IsValidName("NES"));
         Check("name with slash is invalid", false, DownloadPaths.IsValidName("A/B"));
         Check("name with trailing space is trimmed", true, DownloadPaths.IsValidName("NES "));
-        Check("source file name", "rea-source.zip", DownloadPaths.SourceFileName("morluto/rea"));
+        Check("source file name", "sample-source.zip", DownloadPaths.SourceFileName("someone/sample"));
 
         // Every saved file gets its version at the end of the name.
         Check("label", "eglantine-windows-x86_64 (build-212).zip",
             DownloadPaths.LabeledName("eglantine-windows-x86_64.zip", "build-212"));
-        Check("label on a source zip", "rea-source (rea-agents-6.9.0).zip",
-            DownloadPaths.LabeledName(DownloadPaths.SourceFileName("morluto/rea"), "rea-agents-6.9.0"));
+        Check("label on a source zip", "sample-source (sample-agents-6.9.0).zip",
+            DownloadPaths.LabeledName(DownloadPaths.SourceFileName("someone/sample"), "sample-agents-6.9.0"));
         Check("label before a double extension", "app (v1.2).tar.gz", DownloadPaths.LabeledName("app.tar.gz", "v1.2"));
         Check("label on a name without extension", "README (v1)", DownloadPaths.LabeledName("README", "v1"));
         Check("label with a slash in the tag", "app (release_1.0).zip", DownloadPaths.LabeledName("app.zip", "release/1.0"));
@@ -318,13 +320,13 @@ internal static class Tests
     {
         Section("Download folder");
 
-        var repo = new Repo { Folder = "Reverse Engineer Anything - rea", FilterId = 3 };
+        var repo = new Repo { Folder = "Sample Project - sample", FilterId = 3 };
         Check("full filter path + folder",
-            Path.Combine(AppPaths.AppsDir, "Games", "Nintendo", "NES", "Reverse Engineer Anything - rea"),
+            Path.Combine(AppPaths.AppsDir, "Games", "Nintendo", "NES", "Sample Project - sample"),
             DownloadPaths.RepoFolder(repo, SampleTree));
 
         repo.FilterId = null;
-        Check("no filter", Path.Combine(AppPaths.AppsDir, "Reverse Engineer Anything - rea"),
+        Check("no filter", Path.Combine(AppPaths.AppsDir, "Sample Project - sample"),
             DownloadPaths.RepoFolder(repo, SampleTree));
 
         repo.FilterId = 6;
@@ -432,8 +434,8 @@ internal static class Tests
             DownloadPaths.FileKey("ndk-r23b-windows.zip", "r23b"),
             DownloadPaths.FileKey("ndk-r24-windows.zip", "r24"));
         Check("source archives",
-            DownloadPaths.FileKey("rea-source (0123456).zip", "0123456"),
-            DownloadPaths.FileKey("rea-source.zip", "89abcde"));
+            DownloadPaths.FileKey("sample-source (0123456).zip", "0123456"),
+            DownloadPaths.FileKey("sample-source.zip", "89abcde"));
 
         // Saved names carry the label, the release's own names do not.
         Check("saved name matches the next release's file",
@@ -686,24 +688,24 @@ internal static class Tests
         Check("Gitea commit date", new DateTimeOffset(2026, 11, 11, 11, 0, 0, TimeSpan.Zero), gt?.Date);
 
         Site github = SiteOf("github.com");
-        Release head = ReleaseParser.SourceHead("morluto/rea", "main", sha, gh?.Date, "", ApiUrls.SourceZip(github, "morluto/rea", sha));
+        Release head = ReleaseParser.SourceHead("someone/sample", "main", sha, gh?.Date, "", ApiUrls.SourceZip(github, "someone/sample", sha));
         Check("kind", VersionKind.Commit, head.Kind);
         Check("whole commit id kept", sha, head.Tag);
         Check("title", "Source main @ 0123456", head.Title);
-        Check("file name", "rea-source.zip", head.Files.Single().Name);
-        Check("archive address", $"https://api.github.com/repos/morluto/rea/zipball/{sha}", head.Files.Single().Url);
+        Check("file name", "sample-source.zip", head.Files.Single().Name);
+        Check("archive address", $"https://api.github.com/repos/someone/sample/zipball/{sha}", head.Files.Single().Url);
         Check("short tag on screen", "0123456", head.ToVersion().DisplayTag);
         Check("source flag", true, head.ToVersion().IsSource);
-        Check("no tar.gz address given: zip only, even with the setting on", "rea-source.zip",
+        Check("no tar.gz address given: zip only, even with the setting on", "sample-source.zip",
             string.Join("|", head.Offered(true).Select(f => f.Name)));
 
-        Release both = ReleaseParser.SourceHead("morluto/rea", "main", sha, gh?.Date, "",
-            ApiUrls.SourceZip(github, "morluto/rea", sha), ApiUrls.SourceTarGz(github, "morluto/rea", sha));
-        Check("commit, setting off: zip", "rea-source.zip", string.Join("|", both.Offered(false).Select(f => f.Name)));
-        Check("commit, setting on: zip and tar.gz", "rea-source.zip|rea-source.tar.gz",
+        Release both = ReleaseParser.SourceHead("someone/sample", "main", sha, gh?.Date, "",
+            ApiUrls.SourceZip(github, "someone/sample", sha), ApiUrls.SourceTarGz(github, "someone/sample", sha));
+        Check("commit, setting off: zip", "sample-source.zip", string.Join("|", both.Offered(false).Select(f => f.Name)));
+        Check("commit, setting on: zip and tar.gz", "sample-source.zip|sample-source.tar.gz",
             string.Join("|", both.Offered(true).Select(f => f.Name)));
-        Check("commit tar.gz address", $"https://api.github.com/repos/morluto/rea/tarball/{sha}", both.Sources[1].Url);
-        Check("tar.gz saved with the version before the double extension", "rea-source (0123456).tar.gz",
+        Check("commit tar.gz address", $"https://api.github.com/repos/someone/sample/tarball/{sha}", both.Sources[1].Url);
+        Check("tar.gz saved with the version before the double extension", "sample-source (0123456).tar.gz",
             DownloadPaths.LabeledName(both.Sources[1].Name, both.ToVersion().DisplayTag));
 
         // What Current becomes after a download.
@@ -736,8 +738,8 @@ internal static class Tests
         Site lan = SiteOf("http://192.168.0.5:3000");
         var enterprise = new Site { Host = "git.corp.local", Type = ApiType.GitHub };
 
-        Check("github.com list", "https://api.github.com/repos/morluto/rea/releases?per_page=20",
-            ApiUrls.Releases(github, "morluto/rea", 20));
+        Check("github.com list", "https://api.github.com/repos/someone/sample/releases?per_page=20",
+            ApiUrls.Releases(github, "someone/sample", 20));
         Check("Enterprise list", "https://git.corp.local/api/v3/repos/o/r/releases?per_page=20",
             ApiUrls.Releases(enterprise, "o/r", 20));
         Check("GitLab nested list", "https://gitlab.com/api/v4/projects/g%2Fs%2Fp/releases?per_page=100",
@@ -986,17 +988,17 @@ internal static class Tests
 
         var repo = new Repo
         {
-            Name = "Reverse Engineer Anything",
+            Name = "Sample Project",
             SiteId = github.Id,
-            Path = "morluto/rea",
-            Folder = "Reverse Engineer Anything - rea",
+            Path = "someone/sample",
+            Folder = "Sample Project - sample",
             FilterId = nes
         };
 
         long id = RepoStore.Save(repo);
         Require("saved", id > 0);
-        Check("duplicate found, any case", id, RepoStore.FindDuplicate(github.Id, "MORLUTO/REA", 0)?.Id);
-        Check("not a duplicate of itself", null, RepoStore.FindDuplicate(github.Id, "morluto/rea", id));
+        Check("duplicate found, any case", id, RepoStore.FindDuplicate(github.Id, "SOMEONE/SAMPLE", 0)?.Id);
+        Check("not a duplicate of itself", null, RepoStore.FindDuplicate(github.Id, "someone/sample", id));
 
         Check("repos in the Games subtree", 1, FilterStore.CountRepos(FilterStore.SubtreeIds(games, filters)));
 
@@ -3325,6 +3327,275 @@ internal static class Tests
         SourceSync.DeleteTree(root);
     }
 
+    /// <summary>
+    /// A submodule with files named as Windows does not allow: Git's own
+    /// update fails at its checkout ("Unable to checkout ... in submodule
+    /// path") and took the whole project with it. The app checks it out
+    /// without those, says which with the submodule's path in front, keeps
+    /// them through an update that brings another, and leaves the healthy
+    /// submodule after it shallow. Local repositories through file://.
+    /// </summary>
+    private static void TestLeftOutSubmodule()
+    {
+        Section("Full source code: a submodule's files Windows cannot hold left out");
+
+        if (SourceSync.FindGit() is not { } git)
+        {
+            Console.WriteLine("  (no Git on this computer: skipped)");
+            return;
+        }
+
+        string root = Path.Combine(AppPaths.BaseDir, "UnfitSub");
+
+        if (Directory.Exists(root))
+        {
+            SourceSync.DeleteTree(root);
+        }
+
+        string Git(string folder, bool unprotected, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(git)
+            {
+                WorkingDirectory = folder,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            string[] settings = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"];
+
+            foreach (string argument in settings.Concat(unprotected ? ["-c", "core.protectNTFS=false"] : []).Concat(arguments))
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            using Process process = Process.Start(start)!;
+            string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            return output.Trim();
+        }
+
+        string Url(string folder) => "file:///" + folder.Replace('\\', '/');
+
+        string NewRepo(string name)
+        {
+            string folder = Path.Combine(root, name);
+            Directory.CreateDirectory(folder);
+            Git(folder, false, "init", "-q", "-b", "main");
+            return folder;
+        }
+
+        // A commit with a file on disk and names Windows refuses, only in the index.
+        void Commit(string repo, string message, string file, params string[] unfit)
+        {
+            File.WriteAllText(Path.Combine(repo, file), message);
+            Git(repo, true, "add", file);
+            File.WriteAllText(Path.Combine(repo, "blob.tmp"), "unfit " + message);
+            string blob = Git(repo, true, "hash-object", "-w", "blob.tmp");
+            File.Delete(Path.Combine(repo, "blob.tmp"));
+
+            foreach (string name in unfit)
+            {
+                Git(repo, true, "update-index", "--add", "--cacheinfo", $"100644,{blob},{name}");
+            }
+
+            Git(repo, true, "commit", "-q", "-m", message);
+        }
+
+        string lib = NewRepo("lib");
+        Commit(lib, "lib 1", "keep.txt", "fixtures/a?b", "fixtures/end. ");
+        string libFirst = Git(lib, false, "rev-parse", "HEAD");
+
+        string ok = NewRepo("ok");
+        Commit(ok, "ok 1", "ok.txt");
+        Commit(ok, "ok 2", "ok.txt");
+        string okTip = Git(ok, false, "rev-parse", "HEAD");
+
+        // "git submodule add" cannot take the library on Windows, for the very
+        // names under test: its entry and link are written by hand.
+        string project = NewRepo("project");
+        File.WriteAllText(Path.Combine(project, "main.c"), "main");
+        Git(project, false, "add", "main.c");
+        Git(project, false, "config", "-f", ".gitmodules", "submodule.lib.path", "lib");
+        Git(project, false, "config", "-f", ".gitmodules", "submodule.lib.url", Url(lib));
+        Git(project, false, "add", ".gitmodules");
+        Git(project, false, "update-index", "--add", "--cacheinfo", $"160000,{libFirst},lib");
+        Git(project, false, "submodule", "add", "-q", Url(ok), "ok");
+        Git(project, false, "commit", "-q", "-m", "project");
+
+        Dictionary<string, string> variables = SourceSync.GitEnvironment(SiteOf("github.com"));
+        int count = int.Parse(variables["GIT_CONFIG_COUNT"], CultureInfo.InvariantCulture);
+        variables[$"GIT_CONFIG_KEY_{count}"] = "protocol.file.allow";
+        variables[$"GIT_CONFIG_VALUE_{count}"] = "always";
+        variables["GIT_CONFIG_COUNT"] = (count + 1).ToString(CultureInfo.InvariantCulture);
+
+        string folder = Path.Combine(root, "Apps", "Project");
+        string source = Path.Combine(folder, "Source");
+        string libClone = Path.Combine(source, "lib");
+
+        string plain = Path.Combine(root, "plain");
+        Git(root, false, "clone", "-q", "--recurse-submodules", Url(project), "plain");
+        Check("plain Git: the submodule not checked out", false, File.Exists(Path.Combine(plain, "lib", "keep.txt")));
+
+        SourceResult cloned = SourceSync.SyncFromAsync(Url(project), variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("cloned, the submodule without them", "Cloned||lib 1", $"{cloned.Outcome}|{cloned.Error}|{File.ReadAllText(Path.Combine(libClone, "keep.txt"))}");
+        Check("... at the commit linked", libFirst, Git(libClone, false, "rev-parse", "HEAD"));
+        Check("... said, with the submodule's path in front", "lib/fixtures/a?b|lib/fixtures/end. ", string.Join('|', cloned.State?.LeftOutPaths ?? []));
+        Check("... clean for the user's Git, its protection on", string.Empty, Git(libClone, false, "status", "--porcelain"));
+        Check("... and the project too", string.Empty, Git(source, false, "status", "--porcelain"));
+        Check("the healthy one after it: at its commit, one commit", $"{okTip}|1",
+            Git(Path.Combine(source, "ok"), false, "rev-parse", "HEAD") + "|" + Git(Path.Combine(source, "ok"), false, "rev-list", "--count", "HEAD"));
+
+        // The library brings one more, and the project links that commit.
+        Commit(lib, "lib 2", "keep.txt", "fixtures/q\"uote");
+        string libSecond = Git(lib, false, "rev-parse", "HEAD");
+        Git(project, false, "update-index", "--cacheinfo", $"160000,{libSecond},lib");
+        Git(project, false, "commit", "-q", "-m", "newer lib");
+
+        SourceResult updated = SourceSync.SyncFromAsync(Url(project), variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("updated to a commit with another", $"Updated||{libSecond}|lib 2",
+            $"{updated.Outcome}|{updated.Error}|{Git(libClone, false, "rev-parse", "HEAD")}|{File.ReadAllText(Path.Combine(libClone, "keep.txt"))}");
+        Check("... all three said", "lib/fixtures/a?b|lib/fixtures/end. |lib/fixtures/q\"uote", string.Join('|', updated.State?.LeftOutPaths ?? []));
+        Check("... none dropped from its index", string.Empty, Git(libClone, false, "status", "--porcelain"));
+
+        SourceResult again = SourceSync.SyncFromAsync(Url(project), variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("synced again: up to date, still said, still clean", "UpToDate||3|",
+            $"{again.Outcome}|{again.Error}|{again.State?.LeftOutPaths.Length}|{Git(libClone, false, "status", "--porcelain")}");
+
+        SourceSync.DeleteTree(root);
+    }
+
+    /// <summary>
+    /// A history rewritten on the site (force-pushed, or part of it moved to
+    /// another repository): a fast-forward is not possible ("Not possible to
+    /// fast-forward, aborting"). With nothing of the user's in the clone it
+    /// follows the new history, keeping an uncommitted change in a file the
+    /// new history leaves alone; a change in one it changes, and commits of
+    /// the user's, stop it, kept as they are. Local repositories through file://.
+    /// </summary>
+    private static void TestRewrittenHistory()
+    {
+        Section("Full source code: a history rewritten on the site");
+
+        string a = new('a', 40), b = new('b', 40), zero = new('0', 40);
+        Check("the branch's log: where it was and where it went, the all-zero one skipped", $"{a}|{a}|{b}",
+            string.Join('|', SourceSync.FetchLog(
+            [
+                $"{zero} {a} t <t@t> 1700000000 +0000\tfetch: storing head",
+                $"{a} {b} t <t@t> 1700000100 +0000\tfetch: forced-update",
+                "not a log line"
+            ])));
+
+        if (SourceSync.FindGit() is not { } git)
+        {
+            Console.WriteLine("  (no Git on this computer: skipped)");
+            return;
+        }
+
+        string root = Path.Combine(AppPaths.BaseDir, "Rewritten");
+
+        if (Directory.Exists(root))
+        {
+            SourceSync.DeleteTree(root);
+        }
+
+        string Git(string folder, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(git)
+            {
+                WorkingDirectory = folder,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+
+            foreach (string argument in new[] { "-c", "user.name=t", "-c", "user.email=t@t" }.Concat(arguments))
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            using Process process = Process.Start(start)!;
+            string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            return output.Trim();
+        }
+
+        string project = Path.Combine(root, "project");
+        Directory.CreateDirectory(project);
+        Git(project, "init", "-q", "-b", "main");
+
+        void Commit(string message, params (string File, string Text)[] files)
+        {
+            foreach ((string file, string text) in files)
+            {
+                File.WriteAllText(Path.Combine(project, file), text);
+            }
+
+            Git(project, "add", ".");
+            Git(project, "commit", "-q", "-m", message);
+        }
+
+        Commit("a", ("code.c", "a"), ("notes.txt", "a"));
+        Commit("b", ("code.c", "b"));
+        Commit("c", ("code.c", "c"));
+
+        string url = "file:///" + project.Replace('\\', '/');
+        Dictionary<string, string> variables = SourceSync.GitEnvironment(SiteOf("github.com"));
+        string folder = Path.Combine(root, "Apps", "Project");
+        string clone = Path.Combine(folder, "Source");
+        SourceResult Sync() => SourceSync.SyncFromAsync(url, variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        string Text(string file) => File.ReadAllText(Path.Combine(clone, file));
+
+        Check("cloned", "Cloned", Sync().Outcome.ToString());
+
+        // b and c gone from the site, d and e in their place.
+        Git(project, "reset", "-q", "--hard", "HEAD~2");
+        Commit("d", ("code.c", "d"));
+        Commit("e", ("code.c", "e"));
+        string plainPull = Git(clone, "pull", "--ff-only");
+        Check("plain Git refuses", true, plainPull.Contains("Not possible to fast-forward", StringComparison.Ordinal));
+        SourceResult followed = Sync();
+        Check("followed: the site's new history", $"Updated||{Git(project, "rev-parse", "HEAD")}|e",
+            $"{followed.Outcome}|{followed.Error}|{followed.State?.Commit}|{Text("code.c")}");
+        Check("... nothing left over in the clone", string.Empty, Git(clone, "status", "--porcelain"));
+
+        // Rewritten again, with an uncommitted change of the user's in a file the new history leaves alone.
+        File.WriteAllText(Path.Combine(clone, "notes.txt"), "mine");
+        Git(project, "reset", "-q", "--hard", "HEAD~1");
+        Commit("f", ("code.c", "f"));
+        SourceResult keeping = Sync();
+        Check("a change of the user's elsewhere: followed, the change kept", "Updated|f|mine",
+            $"{keeping.Outcome}|{Text("code.c")}|{Text("notes.txt")}");
+
+        // Rewritten again, the user's change in the file the new history changes: stopped, kept.
+        File.WriteAllText(Path.Combine(clone, "code.c"), "mine");
+        string at = Git(clone, "rev-parse", "HEAD");
+        Git(project, "reset", "-q", "--hard", "HEAD~1");
+        Commit("g", ("code.c", "g"));
+        SourceResult refused = Sync();
+        Check("a change of the user's in a file it changes: not updated, kept", $"Failed|mine|{at}",
+            $"{refused.Outcome}|{Text("code.c")}|{Git(clone, "rev-parse", "HEAD")}");
+        Git(clone, "checkout", "-q", "--", "code.c");
+        Git(clone, "checkout", "-q", "--", "notes.txt");
+
+        // A commit of the user's in the clone, and the site rewritten: never overwritten.
+        Check("... followed once the change is gone", "Updated|g", $"{Sync().Outcome}|{Text("code.c")}");
+        File.WriteAllText(Path.Combine(clone, "mine.txt"), "mine");
+        Git(clone, "add", "mine.txt");
+        Git(clone, "commit", "-q", "-m", "mine");
+        string mine = Git(clone, "rev-parse", "HEAD");
+        Git(project, "reset", "-q", "--hard", "HEAD~1");
+        Commit("h", ("code.c", "h"));
+        SourceResult own = Sync();
+        Check("commits of the user's: not updated, kept", $"Failed|{mine}",
+            $"{own.Outcome}|{Git(clone, "rev-parse", "HEAD")}");
+        Check("... and said so", "The clone has commits of its own that its site does not have, so it was not updated over them.", own.Error);
+
+        SourceSync.DeleteTree(root);
+    }
+
     /// <summary>Names Windows does not allow, as Git for Windows judges them, and the patterns that leave them out.</summary>
     private static void TestUnfitNames()
     {
@@ -3473,13 +3744,22 @@ internal static class Tests
         Check("... still said", "aux.h|notes/b:c.txt|src/a*.c", string.Join('|', third.State?.LeftOutPaths ?? []));
         Check("... still clean: none of them dropped from the index", string.Empty, Git(Sources(folder), false, "status", "--porcelain"));
 
+        // The site rewrites the history (the same files, on the first commit):
+        // followed, the files still left out and none dropped.
+        string rewritten = Git(project, true, "commit-tree", "HEAD^{tree}", "-p", "HEAD~2", "-m", "third, rewritten");
+        Git(project, true, "update-ref", "refs/heads/main", rewritten);
+        SourceResult followed = SourceSync.SyncFromAsync(url, variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
+        Check("a history rewritten on the site: followed", $"Updated||{rewritten}", $"{followed.Outcome}|{followed.Error}|{followed.State?.Commit}");
+        Check("... still said, none dropped", "aux.h|notes/b:c.txt|src/a*.c|",
+            string.Join('|', followed.State?.LeftOutPaths ?? []) + "|" + Git(Sources(folder), false, "status", "--porcelain"));
+
         // The user's change in the clone and a commit bringing one more: never overwritten.
         File.WriteAllText(Path.Combine(Sources(folder), "keep.txt"), "mine");
         Commit("fourth", ["keep.txt"], ["d?.txt"]);
         SourceResult kept = SourceSync.SyncFromAsync(url, variables, folder, null, CancellationToken.None).GetAwaiter().GetResult();
         Check("the user's change: not updated", SourceOutcome.Failed, kept.Outcome);
         Check("... and why", true, kept.Error.Contains("local changes", StringComparison.Ordinal));
-        Check("... the change kept, the clone where it was", $"mine|{third.State?.Commit}",
+        Check("... the change kept, the clone where it was", $"mine|{followed.State?.Commit}",
             $"{File.ReadAllText(Path.Combine(Sources(folder), "keep.txt"))}|{kept.State?.Commit}");
 
         // An ordinary project: nothing of this.
@@ -3868,6 +4148,33 @@ internal static class Tests
         Check("selected on top: saved and read back", RepoOrder.SelectedFirst, RepoSorting.Parse(RepoOrder.SelectedFirst.ToString()));
         repos[2].Selected = null;
         repos[5].Selected = null;
+
+        // Ignored on Top: echo is ignored on refresh, Charlie ignores its source
+        // code, Bravo both. Ignoring the source counts only while every
+        // repository's source code is downloaded: otherwise its box is hidden.
+        repos[2].IgnoreOnRefresh = true;
+        repos[4].IgnoreSource = true;
+        repos[1].IgnoreOnRefresh = true;
+        repos[1].IgnoreSource = true;
+        Check("ignored on top: either ignore ticked first, by name, then the rest by name",
+            "Bravo#2,Charlie#5,echo#3,alpha#4,alpha#7,delta#1,foxtrot#6",
+            Names(RepoSorting.Sort(repos, RepoOrder.IgnoredFirst, everyRepo: true)));
+        Check("... ignoring the source counts only with every repository's source on",
+            "Bravo#2,echo#3,alpha#4,alpha#7,Charlie#5,delta#1,foxtrot#6",
+            Names(RepoSorting.Sort(repos, RepoOrder.IgnoredFirst, everyRepo: false)));
+        Check("... leading articles skipped in each group", "The Ignored,Unticked,The Zebra",
+            string.Join(",", RepoSorting.Sort(
+                [
+                    new Repo { Id = 30, Name = "The Zebra" },
+                    new Repo { Id = 31, Name = "Unticked" },
+                    new Repo { Id = 32, Name = "The Ignored", IgnoreOnRefresh = true }
+                ],
+                RepoOrder.IgnoredFirst).Select(r => r.Name)));
+        Check("ignored on top: saved and read back", RepoOrder.IgnoredFirst, RepoSorting.Parse(RepoOrder.IgnoredFirst.ToString()));
+        repos[2].IgnoreOnRefresh = false;
+        repos[4].IgnoreSource = false;
+        repos[1].IgnoreOnRefresh = false;
+        repos[1].IgnoreSource = false;
 
         // ----- leading articles -----
 

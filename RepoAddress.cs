@@ -146,7 +146,7 @@ internal static partial class RepoAddress
     }
 
     /// <summary>
-    /// "Reverse Engineer Anything" + "morluto/rea" → "Reverse Engineer Anything - rea".
+    /// "Sample Project" + "someone/sample" → "Sample Project - sample".
     /// The name is free text and the folder is not: characters a folder name
     /// cannot have are left out, so "Zelda 2: The Adventure of Link" gives
     /// "Zelda 2 The Adventure of Link - z2rs" instead of a folder Windows refuses.
