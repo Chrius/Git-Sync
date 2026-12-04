@@ -11,7 +11,8 @@ namespace GitSync;
 internal sealed record ExportedRepo(
     string Name, string Host, ApiType Type, string Path, string Folder,
     IReadOnlyList<string> Filter, bool KeepPrevious, int KeepVersions = 0, bool IgnoreOnRefresh = false,
-    bool IgnorePrereleases = false, bool FullSource = false, bool IgnoreSource = false);
+    bool IgnorePrereleases = false, bool FullSource = false, bool IgnoreSource = false,
+    bool DownloadReleases = false, bool ShowSource = false);
 
 /// <summary>The content of an export file.</summary>
 /// <param name="Filters">
@@ -91,7 +92,8 @@ internal static class DataTransfer
 
             data.Repos.Add(new ExportedRepo(
                 repo.Name, site.Host, site.Type, repo.Path, repo.Folder, filter, repo.KeepPrevious, repo.KeepVersions,
-                repo.IgnoreOnRefresh, repo.IgnorePrereleases, repo.FullSource, repo.IgnoreSource));
+                repo.IgnoreOnRefresh, repo.IgnorePrereleases, repo.FullSource, repo.IgnoreSource,
+                repo.DownloadReleases, repo.ShowSource));
 
             for (long? current = repo.FilterId; current is { } folderId && used.Add(folderId);)
             {
@@ -164,6 +166,8 @@ internal static class DataTransfer
                 json.WriteBoolean("ignorePrereleases", repo.IgnorePrereleases);
                 json.WriteBoolean("fullSource", repo.FullSource);
                 json.WriteBoolean("ignoreSource", repo.IgnoreSource);
+                json.WriteBoolean("downloadReleases", repo.DownloadReleases);
+                json.WriteBoolean("showSource", repo.ShowSource);
                 json.WriteEndObject();
             }
 
@@ -313,7 +317,14 @@ internal static class DataTransfer
         bool ignoreSource = e.TryGetProperty("ignoreSource", out JsonElement ignoreSourceElement)
             && ignoreSourceElement.ValueKind == JsonValueKind.True;
 
-        return new ExportedRepo(name, host, type, path, folder, filter, keep, versions, ignore, stableOnly, fullSource, ignoreSource);
+        bool releases = e.TryGetProperty("downloadReleases", out JsonElement releasesElement)
+            && releasesElement.ValueKind == JsonValueKind.True;
+
+        bool showSource = e.TryGetProperty("showSource", out JsonElement showSourceElement)
+            && showSourceElement.ValueKind == JsonValueKind.True;
+
+        return new ExportedRepo(name, host, type, path, folder, filter, keep, versions, ignore, stableOnly, fullSource, ignoreSource,
+            releases, showSource);
     }
 
     /// <summary>Adds a folder and its parents to the file's list, each once, parents first.</summary>
@@ -579,7 +590,9 @@ internal static class DataTransfer
                 // Taken as it comes, Git or not: the computer it came from had
                 // it, and a download asks before going on without it.
                 FullSource = entry.FullSource,
-                IgnoreSource = entry.IgnoreSource
+                IgnoreSource = entry.IgnoreSource,
+                DownloadReleases = entry.DownloadReleases,
+                ShowSource = entry.ShowSource
             };
 
             RepoStore.Save(repo, transaction);

@@ -10,6 +10,18 @@ internal static class PreferenceStore
 {
     internal const string OrderKey = "ListOrder";
 
+    private const string ReleasesKey = "DownloadReleases";
+
+    /// <summary>
+    /// "Download releases" (Files tab): every repository's release files are
+    /// downloaded. On until it is unticked: only "0" turns it off, so a new
+    /// database and one from before the option both start with it on, as
+    /// the user asked. A repository can also ask for it alone (<see cref="Repo.DownloadReleases"/>).
+    /// </summary>
+    internal static bool DownloadReleases() => Get(ReleasesKey) != "0";
+
+    internal static void SetDownloadReleases(bool on) => Set(ReleasesKey, on ? "1" : "0");
+
     private const string ShowSourceKey = "ShowSourceCode";
 
     /// <summary>"Show source code with releases" (Files tab). Off until it is ticked.</summary>

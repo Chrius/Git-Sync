@@ -28,8 +28,10 @@ internal sealed class SettingsForm : Form
         // Sized for the fullest tab: Files, with a custom download folder
         // chosen (its button, its path) and the line said after a change.
         // It took the download folder from Data and gained the source code,
-        // and at the old height that line ran past the bottom.
-        ClientSize = new Size(600, 620);
+        // and at the old height that line ran past the bottom; "Download
+        // releases" made it 50 taller again (and the patterns box 30 shorter):
+        // 670 still fits a screen 768 high with the title bar.
+        ClientSize = new Size(600, 670);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;

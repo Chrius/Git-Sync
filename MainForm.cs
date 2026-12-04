@@ -405,6 +405,8 @@ internal sealed class MainForm : Form
         _filters = FilterStore.List();
         _repos = RepoStore.List();
         RepoRow.FullSourceForAll = PreferenceStore.FullSource();
+        RepoRow.ShowSourceWithReleases = PreferenceStore.ShowSource();
+        RepoRow.DownloadReleasesForAll = PreferenceStore.DownloadReleases();
 
         _loadingTree = true;
         _tree.Load(_filters, selected);
@@ -531,7 +533,7 @@ internal sealed class MainForm : Form
     /// <summary>Repos Update All would go through: not the ones already downloading from their row.</summary>
     /// <summary>A newer release, or source code to bring for a repo already downloaded (see <see cref="SourceSync.UpdateAllList"/>).</summary>
     private List<Repo> PendingUpdates() =>
-        [.. SourceSync.UpdateAllList(_repos, RepoRow.FullSourceForAll).Where(r => !_downloads.ContainsKey(r.Id))];
+        [.. SourceSync.UpdateAllList(_repos, RepoRow.Settings).Where(r => !_downloads.ContainsKey(r.Id))];
 
     private void UpdateAllButton()
     {
@@ -563,7 +565,7 @@ internal sealed class MainForm : Form
         FilterFolder? folder = FilterTree.FolderOf(_tree.SelectedNode);
         string where = InFolder(folder);
 
-        int updates = SourceSync.UpdateAllList(shown, RepoRow.FullSourceForAll).Count;
+        int updates = SourceSync.UpdateAllList(shown, RepoRow.Settings).Count;
         // An ignored repository with an error (one deleted from its site) is
         // not news: counted here, it would say "could not be checked" forever.
         int failed = shown.Count(r => (r.Error.Length > 0 && !r.IgnoreOnRefresh) || RepoRow.SourceFailed(r));
@@ -735,9 +737,11 @@ internal sealed class MainForm : Form
             toSync = [];
         }
 
-        // "Ignore on refresh" (a repository deleted from its site) is left
-        // out of every refresh: the button, the automatic check and the check
-        // of an import. It keeps its last answer, and its grey X says why.
+        // "Ignore releases on refresh" (a repository deleted from its site)
+        // leaves its releases out of every refresh: the button, the automatic
+        // check and the check of an import. They keep their last answer, and
+        // its grey X says why. Its source code, when it downloads that, is
+        // still checked (toSync above), as the user asked.
         repos = releases ? VersionState.ToRefresh(repos) : [];
 
         if (repos.Count == 0 && toSync.Count == 0)
@@ -750,7 +754,7 @@ internal sealed class MainForm : Form
             }
 
             UpdateSummary(sourceNote ?? (releases
-                ? "Nothing to check: every repository here is ignored on refresh"
+                ? "Nothing to check: every repository here ignores its releases on refresh"
                 : "No repository here downloads its source code"));
             return;
         }
@@ -995,6 +999,64 @@ internal sealed class MainForm : Form
         }
     }
 
+    /// <summary>
+    /// Redownload offers the source code too: the repository downloads it,
+    /// and its clone is there to download again.
+    /// </summary>
+    private bool SourceAgainOffered(Repo repo) =>
+        SourceSync.RedownloadOffersSource(repo, RepoRow.FullSourceForAll, CloneThere(repo));
+
+    private bool CloneThere(Repo repo) => SourceSync.CloneThere(DownloadPaths.FullFolder(DownloadPaths.RepoFolder(repo, _filters)));
+
+    /// <summary>Redownload of a repository with no release on disk: its source code alone, again.</summary>
+    private async Task SourceAgainAsync(Repo repo)
+    {
+        try
+        {
+            (string note, bool failed) = await RecycleAndCloneAsync(repo);
+
+            if (!IsDisposed)
+            {
+                SetStatus($"{repo.Name}:" + note, failed ? Theme.Amber : Theme.DimText);
+                Resort();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Closing the app.
+        }
+    }
+
+    /// <summary>
+    /// The source code downloaded again: the Source folder to the Recycle Bin,
+    /// then cloned as the first time. A folder that does not go — Windows
+    /// asked to delete it for good (names too long for the Recycle Bin) and
+    /// the user said no, or a file in it is open — stays, and the clone is
+    /// not made over it.
+    /// </summary>
+    private async Task<(string Note, bool Failed)> RecycleAndCloneAsync(Repo repo)
+    {
+        // The clone deleted by hand: nothing to recycle, it is only cloned. A
+        // Source folder that is not a clone (its .git gone) is the user's, and
+        // stays: the sync then says it is not this repository's clone.
+        bool cloneThere = CloneThere(repo);
+
+        if (cloneThere)
+        {
+            SetStatus($"{repo.Name}: moving the source code to the Recycle Bin…", Theme.DimText);
+            _status.Update();
+
+            if (RepoRemoval.RecycleSource(repo, _filters, Handle) is { } problem)
+            {
+                return ($" Source code: {problem}", true);
+            }
+        }
+
+        SourceResult source = await SyncSourceAsync(repo, _closing.Token);
+        return (source.Outcome == SourceOutcome.Cloned && cloneThere ? " Source code downloaded again." : SourceNote(source),
+            source.Outcome == SourceOutcome.Failed);
+    }
+
     /// <summary>What a download says about the source code that followed it.</summary>
     private static string SourceNote(SourceResult result) => result.Outcome switch
     {
@@ -1073,19 +1135,62 @@ internal sealed class MainForm : Form
         // Read again: Current, its files and the pin may be newer than the row.
         Repo repo = RepoStore.Get(listed.Id) ?? listed;
         Site? site = SiteOf(repo);
-        VersionRef? target = redownload ? repo.Current : VersionState.Target(repo);
+        DownloadSettings settings = RepoRow.Settings;
+
+        // Its release files only when "Download releases" asks for them, here or
+        // in the Files tab: a redownload is then only of the source code.
+        VersionRef? target = redownload
+            ? SourceSync.ReleasesWanted(repo, settings) ? repo.Current : null
+            : VersionState.Target(repo);
 
         if (site is null)
         {
             return;
         }
 
-        // The release is as it should be and only the source code has
-        // something new (or was never cloned): nothing to choose, Git only.
-        if (!redownload && SourceSync.OnlySourceDue(repo, RepoRow.FullSourceForAll))
+        // No release to download — its releases are not downloaded, the one
+        // on disk is as it should be, or it is only source code, which the full
+        // source code covers — and only the source code may have something
+        // new (or was never cloned): nothing to choose, Git only.
+        if (!redownload && !SourceSync.ReleaseDue(repo, settings))
         {
-            await DownloadSourceOnlyAsync(repo);
+            if (SourceSync.Wanted(repo, settings.FullSource))
+            {
+                await DownloadSourceOnlyAsync(repo);
+            }
+
             return;
+        }
+
+        // A redownload of a repository whose source code is cloned: that too,
+        // if the user wants — its Source folder to the Recycle Bin and cloned
+        // again, as asked. Only the source code when no release is on disk.
+        bool sourceAgain = false;
+
+        if (redownload && SourceAgainOffered(repo))
+        {
+            DialogResult answer = DarkMessageBox.Show(this,
+                SourceSync.RedownloadQuestion(repo.Name, withRelease: target is not null, cloneThere: CloneThere(repo)),
+                "Redownload", target is null ? MessageBoxButtons.YesNo : MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+
+            if (answer == DialogResult.Cancel || (target is null && answer != DialogResult.Yes))
+            {
+                return;
+            }
+
+            sourceAgain = answer == DialogResult.Yes;
+
+            if (sourceAgain && SourceSync.FindGit() is null)
+            {
+                Warn($"{repo.Name}: {SourceSync.NoGitForSource}");
+                return;
+            }
+
+            if (target is null)
+            {
+                await SourceAgainAsync(repo);
+                return;
+            }
         }
 
         if (target is null)
@@ -1096,7 +1201,8 @@ internal sealed class MainForm : Form
         // After the release's files, the full source code when this repo
         // downloads it — asked about first when Git is missing (a list
         // imported from a computer that has it). Not for a redownload: that
-        // is about the files of the version on disk.
+        // is about the files of the version on disk, and the source code
+        // only when asked above.
         bool withSource = !redownload && SourceSync.Wanted(repo);
 
         if (withSource && SourceSync.FindGit() is null)
@@ -1123,9 +1229,10 @@ internal sealed class MainForm : Form
 
             string tag = release.ToVersion().DisplayTag;
 
-            // A redownload offers whatever is on disk, even a source archive
-            // picked while "Show source code with releases" was on and since switched off.
-            bool showSource = PreferenceStore.ShowSource()
+            // "Show source code with releases" here or in the Files tab. A
+            // redownload offers whatever is on disk, even a source archive
+            // picked while it was on and since switched off.
+            bool showSource = SourceSync.ShowSourceWanted(repo, settings)
                 || (redownload && DownloadPaths.PreChecked(release.Sources, tag, repo.CurrentFiles, repo.Current?.DisplayTag).Count > 0);
 
             List<ReleaseFile> files = release.Offered(showSource);
@@ -1174,6 +1281,13 @@ internal sealed class MainForm : Form
                 SourceResult source = await SyncSourceAsync(repo, _closing.Token);
                 text += SourceNote(source);
                 color = source.Outcome == SourceOutcome.Failed ? Theme.Amber : color;
+            }
+            else if (sourceAgain)
+            {
+                SetStatus(text, color);
+                (string note, bool failed) = await RecycleAndCloneAsync(repo);
+                text += note;
+                color = failed ? Theme.Amber : color;
             }
 
             SetStatus(text, color);
@@ -1333,7 +1447,7 @@ internal sealed class MainForm : Form
             withSource = false;
 
             // Going on without Git: the ones with only source code to bring have nothing left.
-            pending = [.. pending.Where(r => VersionState.StatusOf(r) == RepoStatus.Update)];
+            pending = [.. pending.Where(r => SourceSync.ReleaseUpdate(r, RepoRow.Settings))];
 
             if (pending.Count == 0)
             {
@@ -1589,10 +1703,13 @@ internal sealed class MainForm : Form
             bulkDelete: () => BulkDeleteRepos(repo),
             openFolder: () => OpenFolder(repo),
             openPage: () => OpenPage(repo),
-            bulkDownload: !repo.KeepPrevious || _downloads.ContainsKey(repo.Id)
+            // Both follow "Download releases": Bulk Download is release files only,
+            // and Redownload is then only of the source code.
+            bulkDownload: !repo.KeepPrevious || !SourceSync.ReleasesWanted(repo, RepoRow.Settings) || _downloads.ContainsKey(repo.Id)
                 ? null
                 : () => BulkDownloadRepo(repo),
-            redownload: repo.Current is null || _downloads.ContainsKey(repo.Id)
+            redownload: !((repo.Current is not null && SourceSync.ReleasesWanted(repo, RepoRow.Settings)) || SourceAgainOffered(repo))
+                || _downloads.ContainsKey(repo.Id)
                 ? null
                 : () => DownloadRepo(repo, redownload: true));
 

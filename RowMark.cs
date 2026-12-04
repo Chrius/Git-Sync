@@ -31,12 +31,12 @@ internal static class RowMark
         repo.SourceError.Length > 0 && SourceSync.Wanted(repo, everyRepo);
 
     /// <summary>
-    /// Its own "Ignore source on refresh" leaves its source code out while every
-    /// other repository's is synced: only its releases are, and the grey X says
-    /// so. Without the Files tab's setting the box is hidden and means nothing.
+    /// Its own "Ignore the source code on refresh" leaves its source code out
+    /// while every other repository's is synced, and the grey X says so.
+    /// Without the Files tab's setting the box is hidden and means nothing.
     /// </summary>
     internal static bool SourceIgnored(Repo repo, bool everyRepo) =>
-        everyRepo && repo.IgnoreSource && !repo.IgnoreOnRefresh;
+        everyRepo && repo.IgnoreSource;
 
     /// <summary>
     /// The clone lacks files whose names Windows does not allow (see
@@ -53,14 +53,15 @@ internal static class RowMark
         repo.Source is { Unpinned.Length: > 0 } && SourceSync.Wanted(repo, everyRepo);
 
     /// <summary>
-    /// Ignored on refresh takes the place of the red X (it is usually why it was
-    /// ignored). What else is left out does not: the rest is still checked, and
-    /// when that fails, red says so.
+    /// Red when what is still checked failed: the releases — not when they are
+    /// ignored on refresh, which is usually why they were (gone from the site)
+    /// — or the source code. Grey when nothing failed but something is left
+    /// out: the releases or the source code ignored, files, submodules.
     /// </summary>
     internal static MarkKind Of(Repo repo, bool everyRepo) =>
-        repo.IgnoreOnRefresh ? MarkKind.LeftOut
-        : repo.Error.Length > 0 || SourceFailed(repo, everyRepo) ? MarkKind.Failed
-        : SourceIgnored(repo, everyRepo) || FilesLeftOut(repo, everyRepo) || SubmodulesMoved(repo, everyRepo) ? MarkKind.LeftOut
+        (repo.Error.Length > 0 && !repo.IgnoreOnRefresh) || SourceFailed(repo, everyRepo) ? MarkKind.Failed
+        : repo.IgnoreOnRefresh || SourceIgnored(repo, everyRepo) || FilesLeftOut(repo, everyRepo) || SubmodulesMoved(repo, everyRepo)
+            ? MarkKind.LeftOut
         : MarkKind.None;
 
     /// <summary>
@@ -74,7 +75,7 @@ internal static class RowMark
 
         if (repo.IgnoreOnRefresh)
         {
-            lines.Add(repo.Error.Length > 0 ? $"Ignored on refresh.\nLast check: {repo.Error}" : "Ignored on refresh.");
+            lines.Add(repo.Error.Length > 0 ? $"Releases ignored on refresh.\nLast check: {repo.Error}" : "Releases ignored on refresh.");
         }
         else if (repo.Error.Length > 0)
         {
@@ -87,7 +88,8 @@ internal static class RowMark
         }
         else if (SourceIgnored(repo, everyRepo))
         {
-            lines.Add("Source code ignored on refresh: only the releases are checked and downloaded.");
+            // Not "only the releases": they may be ignored too, or not downloaded.
+            lines.Add("Source code ignored on refresh.");
         }
 
         if (FilesLeftOut(repo, everyRepo))

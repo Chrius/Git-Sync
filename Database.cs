@@ -123,6 +123,11 @@ internal static class Database
         // Submodules at their newest commit: the one the project links to is gone from their site.
         EnsureColumn(connection, "Repos", "SourceUnpinned", "TEXT NOT NULL DEFAULT ''");
 
+        // "Download releases" and "Show source code with releases" for this
+        // repository alone; the Files tab's own settings cover every one.
+        EnsureColumn(connection, "Repos", "DownloadReleases", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(connection, "Repos", "ShowSource", "INTEGER NOT NULL DEFAULT 0");
+
         EnsureSites(connection);
     }
 

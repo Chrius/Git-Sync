@@ -83,11 +83,27 @@ internal sealed class Repo
     public int KeepVersions { get; set; }
 
     /// <summary>
-    /// "Ignore on refresh": Refresh (and the automatic check) leave it out.
-    /// For a repository deleted from its site, which would otherwise be asked
-    /// for again, and fail, on every refresh. It still counts in the list.
+    /// "Ignore releases on refresh": Refresh (and the automatic check) leave
+    /// its releases out — for a repository deleted from its site, or whose
+    /// releases are not wanted checked. Only the releases: its full source
+    /// code, when it downloads that, is still checked for new commits.
     /// </summary>
     public bool IgnoreOnRefresh { get; set; }
+
+    /// <summary>
+    /// "Download releases" for this repository alone (Edit): its release
+    /// files are downloaded. The Files tab's setting, on unless unticked, does
+    /// it for every repository; either one is enough (<see cref="SourceSync.ReleasesWanted"/>).
+    /// </summary>
+    public bool DownloadReleases { get; set; }
+
+    /// <summary>
+    /// "Show source code with releases" for this repository alone (Edit): its
+    /// releases' source archives are offered with their files. Either this or
+    /// the Files tab's setting is enough — and only while its releases are
+    /// downloaded at all (<see cref="SourceSync.ShowSourceWanted"/>).
+    /// </summary>
+    public bool ShowSource { get; set; }
 
     /// <summary>
     /// "Ignore pre-releases": Latest is the newest stable release only, never
@@ -103,7 +119,7 @@ internal sealed class Repo
     public bool FullSource { get; set; }
 
     /// <summary>
-    /// "Ignore source on refresh" (Edit): out of the Files tab's setting for
+    /// "Ignore the source code on refresh" (Edit): out of the Files tab's setting for
     /// every repository — its source code is neither checked nor downloaded,
     /// its releases still are. Shown and used only while that setting is on;
     /// without it, <see cref="FullSource"/> alone decides.
@@ -226,7 +242,8 @@ internal sealed class Release
 
     /// <summary>Said where a release with nothing to download would otherwise be.</summary>
     internal const string OnlySourceText =
-        "This version has only its source code. Tick \"Show source code with releases\" in Settings > Files to download it.";
+        "This version has only its source code. Tick \"Show source code with releases\" in Settings > Files, "
+        + "or in the repository's Edit window, to download it.";
 }
 
 /// <param name="Name">File name as the server reports it; never trusted as a path.</param>

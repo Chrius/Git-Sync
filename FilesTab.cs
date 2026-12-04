@@ -7,6 +7,7 @@ namespace GitSync;
 /// "Files" tab: what a download brings and where it goes.
 /// - Names of files to hide (see <see cref="FileFilters"/>), one pattern per
 ///   line in one box: quick to type several, and to paste a list into.
+/// - "Download releases": the release files, for every repository.
 /// - "Show source code with releases": a release's own source archives.
 /// - "Download the full source code with Git": each repository cloned into a
 ///   Source folder of its own and kept up to date (see <see cref="SourceSync"/>).
@@ -16,13 +17,16 @@ namespace GitSync;
 internal sealed class FilesTab : UserControl
 {
     private const int BoxTop = 28;
-    private const int BoxHeight = 120;
+    /// <summary>About five patterns in view; it scrolls for more.</summary>
+    private const int BoxHeight = 90;
     private const int Indent = 20;
 
     private readonly Panel _frame;
     private readonly TextBox _patterns;
     private readonly Label _hint;
     private readonly Panel _separator;
+    private readonly CheckBox _releases;
+    private readonly Label _releasesHint;
     private readonly CheckBox _showSource;
     private readonly Label _sourceHint;
     private readonly CheckBox _fullSource;
@@ -77,11 +81,26 @@ internal sealed class FilesTab : UserControl
 
         _separator = Separator();
 
+        // On unless unticked, in a new database and an old one alike (PreferenceStore).
+        _releases = new CheckBox
+        {
+            Text = "Download releases",
+            AutoSize = true,
+            TabIndex = 1,
+            Checked = PreferenceStore.DownloadReleases()
+        };
+        _releases.CheckedChanged += (_, _) => PreferenceStore.SetDownloadReleases(_releases.Checked);
+        Controls.Add(_releases);
+
+        _releasesHint = Hint("Downloads the files of each repository's releases with Download / Update and Update All. "
+                           + "When off, only the repositories with it ticked in their Edit window get them; "
+                           + "Refresh still checks for new releases.");
+
         _showSource = new CheckBox
         {
             Text = "Show source code with releases",
             AutoSize = true,
-            TabIndex = 1,
+            TabIndex = 2,
             Checked = PreferenceStore.ShowSource()
         };
         _showSource.CheckedChanged += (_, _) => PreferenceStore.SetShowSource(_showSource.Checked);
@@ -89,13 +108,13 @@ internal sealed class FilesTab : UserControl
 
         _sourceHint = Hint("Lists the Source code (zip) and Source code (tar.gz) of each release with its "
                          + "other files, so they can be downloaded too. When off, a release's source code is "
-                         + "never offered, not even for a release with no other files.");
+                         + "not offered; a repository that downloads its full source code with Git gets that instead.");
 
         _fullSource = new CheckBox
         {
             Text = "Download the full source code with Git",
             AutoSize = true,
-            TabIndex = 2,
+            TabIndex = 3,
             Checked = PreferenceStore.FullSource()
         };
         _fullSource.CheckedChanged += (_, _) => FullSourceToggled();
@@ -108,7 +127,7 @@ internal sealed class FilesTab : UserControl
 
         _folderSeparator = Separator();
 
-        Folder = new DownloadFolderSection(downloadsRunning, firstTabIndex: 3);
+        Folder = new DownloadFolderSection(downloadsRunning, firstTabIndex: 4);
         Controls.Add(Folder);
 
         ResumeLayout(performLayout: true);
@@ -169,7 +188,9 @@ internal sealed class FilesTab : UserControl
         _frame.SetBounds(0, BoxTop, width, BoxHeight);
         _hint.SetBounds(0, _frame.Bottom + 10, width, TextHeight(_hint, width));
         _separator.SetBounds(0, _hint.Bottom + 14, width, 1);
-        _showSource.Location = new Point(0, _separator.Bottom + 16);
+        _releases.Location = new Point(0, _separator.Bottom + 16);
+        _releasesHint.SetBounds(Indent, _releases.Bottom + 6, width - Indent, TextHeight(_releasesHint, width - Indent));
+        _showSource.Location = new Point(0, _releasesHint.Bottom + 16);
         _sourceHint.SetBounds(Indent, _showSource.Bottom + 6, width - Indent, TextHeight(_sourceHint, width - Indent));
         _fullSource.Location = new Point(0, _sourceHint.Bottom + 16);
         _fullSourceHint.SetBounds(Indent, _fullSource.Bottom + 6, width - Indent, TextHeight(_fullSourceHint, width - Indent));

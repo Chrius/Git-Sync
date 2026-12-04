@@ -15,6 +15,18 @@ internal enum SourceOutcome
     Cancelled
 }
 
+/// <summary>
+/// The Files tab's settings that say what a download brings, for every
+/// repository: "Download releases", "Show source code with releases" and
+/// "Download the full source code with Git". Each repository's Edit window
+/// can ask for each of them alone; either place is enough.
+/// </summary>
+internal sealed record DownloadSettings(bool Releases, bool ShowSource, bool FullSource)
+{
+    internal static DownloadSettings Saved() =>
+        new(PreferenceStore.DownloadReleases(), PreferenceStore.ShowSource(), PreferenceStore.FullSource());
+}
+
 /// <param name="State">The clone afterwards; null when there is none (a first clone that failed).</param>
 /// <param name="Error">Why it failed; empty otherwise.</param>
 internal sealed record SourceResult(SourceOutcome Outcome, SourceState? State, string Error);
@@ -68,14 +80,31 @@ internal static partial class SourceSync
 
     /// <summary>
     /// Whether a repository gets its full source: the Files tab's setting for
-    /// all but those that ignore it ("Ignore source on refresh", which only
-    /// that setting shows), or, without that setting, its own (Edit) — never
-    /// one ignored on refresh, which is gone from its site or not wanted checked.
+    /// all but those that ignore it ("Ignore the source code on refresh", which
+    /// only that setting shows), or, without that setting, its own (Edit).
+    /// "Ignore releases on refresh" leaves it alone: only the releases, as the
+    /// user asked — its source code is still checked and downloaded.
     /// </summary>
     internal static bool Wanted(Repo repo, bool everyRepo) =>
-        !repo.IgnoreOnRefresh && (everyRepo ? !repo.IgnoreSource : repo.FullSource);
+        everyRepo ? !repo.IgnoreSource : repo.FullSource;
 
     internal static bool Wanted(Repo repo) => Wanted(repo, PreferenceStore.FullSource());
+
+    /// <summary>
+    /// Whether a repository's release files are downloaded: the Files tab's
+    /// "Download releases" (on unless unticked) or its own (Edit) — either
+    /// one, as the user asked.
+    /// </summary>
+    internal static bool ReleasesWanted(Repo repo, DownloadSettings settings) => settings.Releases || repo.DownloadReleases;
+
+    /// <summary>
+    /// Whether its releases' source archives are offered with their files:
+    /// "Show source code with releases" in the Files tab or its own — and only
+    /// for a repository whose releases are downloaded at all; with "Download
+    /// releases" off in both places, this one is not looked at.
+    /// </summary>
+    internal static bool ShowSourceWanted(Repo repo, DownloadSettings settings) =>
+        ReleasesWanted(repo, settings) && (settings.ShowSource || repo.ShowSource);
 
     /// <summary>The clone is behind the commit the site's branch was at when Refresh last asked.</summary>
     internal static bool Behind(Repo repo) =>
@@ -85,9 +114,32 @@ internal static partial class SourceSync
     /// <summary>Source code to download for this repo: none cloned yet, or the clone is behind.</summary>
     internal static bool Pending(Repo repo, bool everyRepo) => Wanted(repo, everyRepo) && (repo.Source is null || Behind(repo));
 
-    /// <summary>Only the source code is due: the release is as it should be, so there are no files to choose.</summary>
-    internal static bool OnlySourceDue(Repo repo, bool everyRepo) =>
-        VersionState.StatusOf(repo) is not (RepoStatus.Update or RepoStatus.Download) && Pending(repo, everyRepo);
+    /// <summary>Only the source code is due: no release to download, so there are no files to choose.</summary>
+    internal static bool OnlySourceDue(Repo repo, DownloadSettings settings) =>
+        !ReleaseDue(repo, settings) && Pending(repo, settings.FullSource);
+
+    /// <summary>
+    /// The version to download is only source code — a release with no files
+    /// of its own, or a repository's newest commit when it has no releases —
+    /// and the full source code is what this repository downloads, with
+    /// "Show source code with releases" off for it: the clone is that source
+    /// code, whole and current, so the release is left aside, as the user
+    /// asked, rather than offering nothing ("tick Show source code with releases").
+    /// </summary>
+    internal static bool ReleaseCovered(Repo repo, DownloadSettings settings) =>
+        !ShowSourceWanted(repo, settings) && Wanted(repo, settings.FullSource) && VersionState.Target(repo) is { IsSource: true };
+
+    /// <summary>
+    /// A release to download (Download or Update on the row): one its
+    /// "Download releases" asks for, and that the full source code does not cover.
+    /// </summary>
+    internal static bool ReleaseDue(Repo repo, DownloadSettings settings) =>
+        ReleasesWanted(repo, settings) && VersionState.StatusOf(repo) is RepoStatus.Update or RepoStatus.Download
+        && !ReleaseCovered(repo, settings);
+
+    /// <summary>A newer release than the one on disk, to download as <see cref="ReleaseDue"/> says.</summary>
+    internal static bool ReleaseUpdate(Repo repo, DownloadSettings settings) =>
+        ReleasesWanted(repo, settings) && VersionState.StatusOf(repo) == RepoStatus.Update && !ReleaseCovered(repo, settings);
 
     /// <summary>
     /// What Update All goes through: a newer release, as before, and the
@@ -95,8 +147,40 @@ internal static partial class SourceSync
     /// download of the source comes with the updates, not with Refresh.
     /// One never downloaded stays with its own Download button, as for its releases.
     /// </summary>
-    internal static List<Repo> UpdateAllList(IEnumerable<Repo> repos, bool everyRepo) =>
-        [.. repos.Where(r => VersionState.StatusOf(r) == RepoStatus.Update || (r.Current is not null && Pending(r, everyRepo)))];
+    /// <remarks>
+    /// A repository with no release files to come — its releases not
+    /// downloaded, or covered by the full source code — counts as downloaded
+    /// once cloned.
+    /// </remarks>
+    internal static List<Repo> UpdateAllList(IEnumerable<Repo> repos, DownloadSettings settings) =>
+    [
+        .. repos.Where(r => ReleaseUpdate(r, settings)
+            || ((r.Current is not null || (r.Source is not null && (!ReleasesWanted(r, settings) || ReleaseCovered(r, settings))))
+                && Pending(r, settings.FullSource)))
+    ];
+
+    /// <summary>
+    /// Redownload asks about the source code too: the repository downloads
+    /// it, and has something downloaded — its release files, or a clone, there
+    /// or recorded and since deleted by hand (the user's case: the question
+    /// used to need the clone on disk, and a deleted one was never offered).
+    /// </summary>
+    /// <param name="cloneThere">Its Source folder holds a clone (<see cref="CloneThere"/>).</param>
+    internal static bool RedownloadOffersSource(Repo repo, bool everyRepo, bool cloneThere) =>
+        Wanted(repo, everyRepo) && (cloneThere || repo.Source is not null || repo.Current is not null);
+
+    /// <summary>
+    /// Redownload's question about the source code: "again", through the
+    /// Recycle Bin, when the clone is there; plainly downloaded when it is not.
+    /// </summary>
+    /// <param name="withRelease">The release's files are downloaded again first.</param>
+    internal static string RedownloadQuestion(string name, bool withRelease, bool cloneThere) =>
+        (withRelease ? $"Also download the source code of {name} again?" : $"Download the source code of {name} again?")
+        + "\n\n"
+        + (cloneThere
+            ? "Its Source folder goes to the Recycle Bin, and the full source code is downloaded again with Git"
+            : "Its Source folder is not there: the full source code is downloaded with Git")
+        + (withRelease ? ", after the release's files." : ".");
 
     internal const string NoGitForSource =
         "Git is not installed on this computer, so the source code cannot be downloaded: Git-Sync uses Git to clone "

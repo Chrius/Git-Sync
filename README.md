@@ -23,9 +23,18 @@ folders of your own, and downloads the releases you pick.
   repository with a newer version, one at a time.
 - **Redownload.** Right-click → *Redownload* lists the files of the version you have again,
   so a wrong pick can be fixed: tick the right file, untick the wrong one and it is deleted.
+  For a repository with the full source code, it also asks whether to download that again:
+  its `Source` folder goes to the Recycle Bin and is cloned anew (or, if you deleted it, is
+  simply cloned).
+- **Choose what is downloaded.** Settings → Files has three settings for every repository,
+  and each repository's Edit window the same three for itself alone; either place is enough.
+  *Download releases* (on unless unticked) downloads the release files. *Show source code with
+  releases* lists each release's Source code (zip) and (tar.gz) with its other files, while its
+  releases are downloaded. *Download the full source code with Git* brings the whole project
+  (below); with it, a release that is only source code is left aside unless its source code is
+  shown with releases.
 - **Choose what is listed.** Settings → Files hides files by name, one pattern per line
-  (`*.tar.gz`, `*-linux-*`); *Show All Files* brings them back for that time. *Show source
-  code with releases* lists each release's Source code (zip) and (tar.gz) with its other files.
+  (`*.tar.gz`, `*-linux-*`); *Show All Files* brings them back for that time.
 - **The full source code, kept current with Git.** *Download the full source code with Git*
   (Settings → Files for every repository, or a repository's Edit window for that one) clones
   each repository into a `Source` folder inside its own folder, and then only updates it. The
@@ -35,9 +44,10 @@ folders of your own, and downloads the releases you pick.
   branch), it gets its newest commit instead and a grey ✕ in the list says so. One its site
   does not give out at all (a private repository) is left empty and the rest of the project
   downloaded, with the same ✕. Submodules linked by SSH address (`git@github.com:…`) are
-  fetched over HTTPS, where the site's token applies. With it on
-  for every repository, a repository's *Ignore source on refresh* (Edit) leaves that one's
-  source code out, and a grey ✕ says so too. Refresh offers *Refresh Releases*, *Refresh Source Code* and *Refresh Everything*, for
+  fetched over HTTPS, where the site's token applies. With it on for every repository, a
+  repository's *Ignore the source code on refresh* (Edit) leaves that one's source code out,
+  and a grey ✕ says so too; *Ignore releases on refresh* leaves out only its releases, and its
+  source code is still checked. Refresh offers *Refresh Releases*, *Refresh Source Code* and *Refresh Everything*, for
   all repositories or the selected folder: the source code is only checked for new commits
   there, and downloaded with the repository's Download / Update button or Update All. Needs
   [Git](https://git-scm.com) installed; without it, Git-Sync asks whether to go on with the

@@ -326,7 +326,7 @@ internal sealed class BulkDownloadForm : Form
         Release? latest = ReleaseParser.PickLatest(versions, _repo.IgnorePrereleases)
             ?? (_repo.IgnorePrereleases ? null : versions.FirstOrDefault());
 
-        bool showSource = PreferenceStore.ShowSource();
+        bool showSource = SourceSync.ShowSourceWanted(_repo, RepoRow.Settings);
         _groups = [.. versions.Select(release => Group(release, release.Offered(showSource), ReferenceEquals(release, latest)))];
         _filters = FileFilters.Saved();
 

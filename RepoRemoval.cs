@@ -44,6 +44,36 @@ internal static class RepoRemoval
     }
 
     /// <summary>
+    /// The repo's Source clone (and one cut off half-made) to the Recycle Bin,
+    /// for Redownload to clone it again. Null when it went; otherwise why it
+    /// is still there, as said to the user.
+    /// </summary>
+    /// <param name="recycle">As for <see cref="DeleteDownloads"/>: the tests give their own.</param>
+    internal static string? RecycleSource(
+        Repo repo, IReadOnlyList<FilterFolder> filters, IntPtr owner = default,
+        Func<IReadOnlyList<string>, List<(string Path, string Reason)>>? recycle = null)
+    {
+        recycle ??= paths => RecycleBin.Send(paths, owner);
+        List<string> clones = SourceFolders(repo, filters);
+
+        try
+        {
+            // Git's read-only mark off first, or the Recycle Bin asks about each such file.
+            clones.ForEach(FolderTransfer.ClearReadOnly);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return $"the Source folder could not be moved to the Recycle Bin ({error.Message}), so it was not downloaded again.";
+        }
+
+        List<(string Path, string Reason)> left = recycle(clones);
+
+        return left.Count == 0
+            ? null
+            : $"the Source folder was not moved to the Recycle Bin ({left[0].Reason}), so it was not downloaded again.";
+    }
+
+    /// <summary>
     /// Sends the recorded files of these repos, and their Source clones, to the Recycle Bin, then removes
     /// each repo folder left with nothing else in it, and the folders of the
     /// tree above it left empty. Call it before the repos leave the database:

@@ -19,7 +19,7 @@ internal static class RepoStore
         SelectedTag, SelectedDate, SelectedKind,
         CurrentFiles, Error, CheckedAt, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases,
         FullSource, SourceCommit, SourceDate, SourceBranch, SourceError, SourceLatest, IgnoreSource, SourceLeftOut,
-        SourceUnpinned
+        SourceUnpinned, DownloadReleases, ShowSource
         """;
 
     internal static List<Repo> List()
@@ -73,7 +73,9 @@ internal static class RepoStore
             : new SourceState(reader.GetString(23), Database.ReadDate(reader, 24), reader.GetString(25), reader.GetString(29), reader.GetString(30)),
         SourceError = reader.GetString(26),
         SourceLatest = reader.IsDBNull(27) ? null : reader.GetString(27),
-        IgnoreSource = reader.GetInt64(28) != 0
+        IgnoreSource = reader.GetInt64(28) != 0,
+        DownloadReleases = reader.GetInt64(31) != 0,
+        ShowSource = reader.GetInt64(32) != 0
     };
 
     /// <summary>Tag, date and kind live in three consecutive columns.</summary>
@@ -109,15 +111,18 @@ internal static class RepoStore
 
         command.CommandText = repo.Id == 0
             ? """
-              INSERT INTO Repos (Name, SiteId, Path, Folder, FilterId, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases, FullSource, IgnoreSource)
-              VALUES ($name, $site, $path, $folder, $filter, $keep, $versions, $ignore, $stableOnly, $fullSource, $ignoreSource);
+              INSERT INTO Repos (Name, SiteId, Path, Folder, FilterId, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases, FullSource, IgnoreSource,
+                                 DownloadReleases, ShowSource)
+              VALUES ($name, $site, $path, $folder, $filter, $keep, $versions, $ignore, $stableOnly, $fullSource, $ignoreSource,
+                      $releases, $showSource);
               SELECT last_insert_rowid();
               """
             : """
               UPDATE Repos SET Name = $name, SiteId = $site, Path = $path,
                                Folder = $folder, FilterId = $filter, KeepPrevious = $keep,
                                KeepVersions = $versions, IgnoreOnRefresh = $ignore,
-                               IgnorePrereleases = $stableOnly, FullSource = $fullSource, IgnoreSource = $ignoreSource
+                               IgnorePrereleases = $stableOnly, FullSource = $fullSource, IgnoreSource = $ignoreSource,
+                               DownloadReleases = $releases, ShowSource = $showSource
                WHERE Id = $id;
               SELECT $id;
               """;
@@ -134,6 +139,8 @@ internal static class RepoStore
         command.Parameters.AddWithValue("$fullSource", repo.FullSource ? 1 : 0);
         command.Parameters.AddWithValue("$ignoreSource", repo.IgnoreSource ? 1 : 0);
         command.Parameters.AddWithValue("$stableOnly", repo.IgnorePrereleases ? 1 : 0);
+        command.Parameters.AddWithValue("$releases", repo.DownloadReleases ? 1 : 0);
+        command.Parameters.AddWithValue("$showSource", repo.ShowSource ? 1 : 0);
 
         repo.Id = Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
         return repo.Id;

@@ -18,7 +18,7 @@ internal enum RepoOrder
     SelectedFirst,
 
     /// <summary>
-    /// Repos with "Ignore on refresh" or "Ignore source on refresh" ticked
+    /// Repos with "Ignore releases on refresh" or "Ignore the source code on refresh" ticked
     /// first, then by name. The second counts only while the Files tab's
     /// setting downloads every repository's source code: without it the box
     /// is hidden and changes nothing — the grey X goes by the same rule.

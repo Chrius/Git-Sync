@@ -2495,9 +2495,11 @@ internal static class Tests
         Check("neither setting: no source", false, SourceSync.Wanted(plain, everyRepo: false));
         Check("the Files tab's setting: every repo", true, SourceSync.Wanted(plain, everyRepo: true));
         Check("its own setting alone", true, SourceSync.Wanted(own, everyRepo: false));
-        Check("ignored on refresh: never", false, SourceSync.Wanted(ignored, everyRepo: true));
+        // "Ignore releases on refresh" is about the releases only: the source code is still wanted.
+        Check("releases ignored on refresh: the source code still wanted", "True|True",
+            $"{SourceSync.Wanted(ignored, everyRepo: true)}|{SourceSync.Wanted(ignored, everyRepo: false)}");
 
-        // "Ignore source on refresh": out of the Files tab's "every repository", which alone shows it.
+        // "Ignore the source code on refresh": out of the Files tab's "every repository", which alone shows it.
         var outOfAll = new Repo { Path = "o/r", IgnoreSource = true };
         var outButOwn = new Repo { Path = "o/r", FullSource = true, IgnoreSource = true };
         Check("ignore source, every repository on: no source", false, SourceSync.Wanted(outOfAll, everyRepo: true));
@@ -2509,30 +2511,36 @@ internal static class Tests
 
         Check("mark: nothing to say", MarkKind.None, RowMark.Of(plain, everyRepo: true));
         Check("mark: source ignored, every repository on: grey", MarkKind.LeftOut, RowMark.Of(outOfAll, everyRepo: true));
-        Check("... and the tip says only its releases are synced",
-            "Source code ignored on refresh: only the releases are checked and downloaded.", RowMark.Tip(outOfAll, everyRepo: true));
+        Check("... and the tip says so", "Source code ignored on refresh.", RowMark.Tip(outOfAll, everyRepo: true));
         Check("mark: every repository off, the box hidden: none", MarkKind.None, RowMark.Of(outOfAll, everyRepo: false));
         Check("... nor with its own setting ticked", MarkKind.None, RowMark.Of(outButOwn, everyRepo: false));
 
         var outFailing = new Repo { Path = "o/r", IgnoreSource = true, Error = "Not found." };
         Check("mark: source ignored and the releases failing: red", MarkKind.Failed, RowMark.Of(outFailing, everyRepo: true));
-        Check("... and the tip says both", "Not found.\nSource code ignored on refresh: only the releases are checked and downloaded.",
+        Check("... and the tip says both", "Not found.\nSource code ignored on refresh.",
             RowMark.Tip(outFailing, everyRepo: true));
 
         var outOldError = new Repo { Path = "o/r", IgnoreSource = true, SourceError = "Old clone error." };
         Check("mark: an old source error of an ignored source: grey, not red", MarkKind.LeftOut, RowMark.Of(outOldError, everyRepo: true));
-        Check("... the error not in the tip", "Source code ignored on refresh: only the releases are checked and downloaded.",
+        Check("... the error not in the tip", "Source code ignored on refresh.",
             RowMark.Tip(outOldError, everyRepo: true));
 
         var allIgnored = new Repo { Path = "o/r", IgnoreSource = true, IgnoreOnRefresh = true };
         Check("mark: ignored on refresh as well: grey", MarkKind.LeftOut, RowMark.Of(allIgnored, everyRepo: true));
-        Check("... said once, for all of it", "Ignored on refresh.", RowMark.Tip(allIgnored, everyRepo: true));
+        Check("... both said", "Releases ignored on refresh.\nSource code ignored on refresh.", RowMark.Tip(allIgnored, everyRepo: true));
 
         var sourceFailing = new Repo { Path = "o/r", SourceError = "Clone failed." };
         Check("mark: the source failing: red", MarkKind.Failed, RowMark.Of(sourceFailing, everyRepo: true));
         Check("... with its error", "Source code: Clone failed.", RowMark.Tip(sourceFailing, everyRepo: true));
         Check("... not when the source is not wanted", MarkKind.None, RowMark.Of(sourceFailing, everyRepo: false));
-        Check("mark: ignored on refresh alone: grey", MarkKind.LeftOut, RowMark.Of(ignored, everyRepo: false));
+        Check("mark: releases ignored on refresh alone: grey", "LeftOut|Releases ignored on refresh.",
+            $"{RowMark.Of(ignored, everyRepo: false)}|{RowMark.Tip(ignored, everyRepo: false)}");
+        var ignoredGone = new Repo { Path = "o/r", IgnoreOnRefresh = true, Error = "Not found." };
+        Check("... its releases' old error: grey, and said", "LeftOut|Releases ignored on refresh.\nLast check: Not found.",
+            $"{RowMark.Of(ignoredGone, everyRepo: false)}|{RowMark.Tip(ignoredGone, everyRepo: false)}");
+        var ignoredSourceFailing = new Repo { Path = "o/r", FullSource = true, IgnoreOnRefresh = true, SourceError = "Clone failed." };
+        Check("... its source code, still synced, failing: red", "Failed|Releases ignored on refresh.\nSource code: Clone failed.",
+            $"{RowMark.Of(ignoredSourceFailing, everyRepo: false)}|{RowMark.Tip(ignoredSourceFailing, everyRepo: false)}");
         Check("mark: the releases failing: red", MarkKind.Failed, RowMark.Of(new Repo { Path = "o/r", Error = "Not found." }, everyRepo: false));
 
         // Files the clone left out, their names not allowed on Windows.
@@ -2645,16 +2653,125 @@ internal static class Tests
         outNoClone.IgnoreSource = true;
         Check("ignore source: behind, nothing pending", false, SourceSync.Pending(outBehind, everyRepo: true));
         Check("ignore source: no clone, nothing pending", false, SourceSync.Pending(outNoClone, everyRepo: true));
+        // The Files tab's settings: "Download releases" on unless said otherwise.
+        static DownloadSettings S(bool every = false, bool show = false, bool releases = true) => new(releases, show, every);
+
         Check("ignore source: not in Update All", "notWanted",
-            string.Join("|", SourceSync.UpdateAllList([outBehind, outNoClone, notWanted], everyRepo: true)
+            string.Join("|", SourceSync.UpdateAllList([outBehind, outNoClone, notWanted], S(every: true, show: false))
                 .Select(r => r == notWanted ? "notWanted" : "ignored")));
-        Check("release current, source behind: only the source is due", true, SourceSync.OnlySourceDue(behind, everyRepo: false));
-        Check("a newer release: not only the source", false, SourceSync.OnlySourceDue(newRelease, everyRepo: false));
-        Check("never downloaded: its Download is the release's", false, SourceSync.OnlySourceDue(neverDownloaded, everyRepo: false));
+        Check("release current, source behind: only the source is due", true, SourceSync.OnlySourceDue(behind, S(every: false, show: false)));
+        Check("a newer release: not only the source", false, SourceSync.OnlySourceDue(newRelease, S(every: false, show: false)));
+        Check("never downloaded: its Download is the release's", false, SourceSync.OnlySourceDue(neverDownloaded, S(every: false, show: false)));
         Check("Update All: a newer release, source behind, a clone to make for a downloaded repo",
             "newRelease|behind|noClone",
-            string.Join("|", SourceSync.UpdateAllList([newRelease, behind, noClone, current, neverDownloaded, notWanted], everyRepo: false)
+            string.Join("|", SourceSync.UpdateAllList([newRelease, behind, noClone, current, neverDownloaded, notWanted], S(every: false, show: false))
                 .Select(r => r == newRelease ? "newRelease" : r == behind ? "behind" : r == noClone ? "noClone" : "other")));
+
+        // ----- a release that is only source code, with the full source code -----
+        // "Show source code with releases" off and the full source code on: the
+        // clone is that source code, so the release is left aside and only Git works.
+
+        var s1 = new VersionRef("v1", v1.Date, VersionKind.ReleaseSource);
+        var s2 = new VersionRef("v2", v2.Date, VersionKind.ReleaseSource);
+        var commit = new VersionRef("0123456789abcdef", v1.Date, VersionKind.Commit);
+        Repo onlySource = Make(null, s1, null, null);
+        Check("only source code, full source on, show source off: covered", true, SourceSync.ReleaseCovered(onlySource, S(every: false, show: false)));
+        Check("... not with Show source code with releases on", false, SourceSync.ReleaseCovered(onlySource, S(every: false, show: true)));
+        Check("... not without the full source code", false, SourceSync.ReleaseCovered(Make(null, s1, null, null, own: false), S(every: false, show: false)));
+        Check("... by every repository's setting too", true, SourceSync.ReleaseCovered(Make(null, s1, null, null, own: false), S(every: true, show: false)));
+        Check("... a repository with no releases, its newest commit: covered", true,
+            SourceSync.ReleaseCovered(Make(null, commit, null, null), S(every: false, show: false)));
+        Check("... a release with files of its own: never", false, SourceSync.ReleaseCovered(Make(null, v1, null, null), S(every: false, show: false)));
+        Check("covered: no release due, the Download is Git's", "False|True",
+            $"{SourceSync.ReleaseDue(onlySource, S(every: false, show: false))}|{SourceSync.OnlySourceDue(onlySource, S(every: false, show: false))}");
+        Check("... with Show source code with releases on, the release's as before", "True|False",
+            $"{SourceSync.ReleaseDue(onlySource, S(every: false, show: true))}|{SourceSync.OnlySourceDue(onlySource, S(every: false, show: true))}");
+        Repo clonedOnly = Make(null, s1, "aaa1", "aaa1");
+        Check("cloned and current: nothing due at all", "False|False",
+            $"{SourceSync.ReleaseDue(clonedOnly, S(every: false, show: false))}|{SourceSync.OnlySourceDue(clonedOnly, S(every: false, show: false))}");
+
+        // A newer source-only release over files on disk: not an update; the clone behind is.
+        Repo overFiles = Make(v1, s2, "aaa1", "aaa1");
+        Repo coveredBehind = Make(null, s1, "aaa1", "bbb2");
+        Repo coveredNoClone = Make(null, s1, null, "bbb2");
+        Check("covered: not a release update", false, SourceSync.ReleaseUpdate(overFiles, S(every: false, show: false)));
+        Check("Update All: a covered one cloned and behind; not one never cloned, nor one current",
+            "coveredBehind",
+            string.Join("|", SourceSync.UpdateAllList([overFiles, coveredBehind, coveredNoClone, clonedOnly], S(every: false, show: false))
+                .Select(r => r == coveredBehind ? "coveredBehind" : "other")));
+        Check("... with Show source code with releases on: the newer release, as before", "overFiles",
+            string.Join("|", SourceSync.UpdateAllList([overFiles, coveredBehind, coveredNoClone, clonedOnly], S(every: false, show: true))
+                .Select(r => r == overFiles ? "overFiles" : "other")));
+
+        // ----- Redownload and the source code -----
+        // Asked whenever the source code is downloaded and something is: the
+        // clone there, or recorded and deleted by hand (the user's case), or
+        // release files.
+
+        Repo deletedClone = Make(null, v1, "aaa1", "aaa1");
+        Check("redownload: a clone there: asked", true, SourceSync.RedownloadOffersSource(deletedClone, everyRepo: false, cloneThere: true));
+        Check("... its Source folder deleted by hand: asked all the same", true,
+            SourceSync.RedownloadOffersSource(deletedClone, everyRepo: false, cloneThere: false));
+        Check("... release files, never cloned: asked", true, SourceSync.RedownloadOffersSource(Make(v1, v1, null, null), false, false));
+        Check("... nothing downloaded: not asked", false, SourceSync.RedownloadOffersSource(Make(null, v1, null, null), false, false));
+        Check("... the source code not downloaded: not asked", false,
+            SourceSync.RedownloadOffersSource(Make(v1, v1, "aaa1", "aaa1", own: false), everyRepo: false, cloneThere: true));
+        Check("... by every repository's setting: asked", true,
+            SourceSync.RedownloadOffersSource(Make(v1, v1, null, null, own: false), everyRepo: true, cloneThere: false));
+        Check("the question, the clone there, with the release",
+            "Also download the source code of Hello again?\n\nIts Source folder goes to the Recycle Bin, and the full source code is downloaded again with Git, after the release's files.",
+            SourceSync.RedownloadQuestion("Hello", withRelease: true, cloneThere: true));
+        Check("... the clone gone, with the release",
+            "Also download the source code of Hello again?\n\nIts Source folder is not there: the full source code is downloaded with Git, after the release's files.",
+            SourceSync.RedownloadQuestion("Hello", withRelease: true, cloneThere: false));
+        Check("... the clone gone, the source code alone",
+            "Download the source code of Hello again?\n\nIts Source folder is not there: the full source code is downloaded with Git.",
+            SourceSync.RedownloadQuestion("Hello", withRelease: false, cloneThere: false));
+
+        // ----- "Download releases" and "Show source code with releases", here or in the Files tab -----
+
+        Repo own2 = Make(null, v1, null, null, own: false);
+        Check("download releases: the Files tab's alone", true, SourceSync.ReleasesWanted(own2, S(releases: true)));
+        Check("... neither place: no releases", false, SourceSync.ReleasesWanted(own2, S(releases: false)));
+        own2.DownloadReleases = true;
+        Check("... the repository's alone", true, SourceSync.ReleasesWanted(own2, S(releases: false)));
+        own2.DownloadReleases = false;
+
+        Repo showHere = Make(null, v1, null, null, own: false);
+        showHere.ShowSource = true;
+        Check("show source: the repository's alone, releases downloaded", true, SourceSync.ShowSourceWanted(showHere, S(releases: true)));
+        Check("... the Files tab's alone", true, SourceSync.ShowSourceWanted(own2, S(releases: true, show: true)));
+        Check("... ignored with releases off in both places", "False|False",
+            $"{SourceSync.ShowSourceWanted(showHere, S(releases: false))}|{SourceSync.ShowSourceWanted(own2, S(releases: false, show: true))}");
+        showHere.DownloadReleases = true;
+        Check("... back with the repository's own Download releases", true, SourceSync.ShowSourceWanted(showHere, S(releases: false)));
+
+        // Releases off: never a release to download; the source code alone, when it is wanted.
+        Repo sourceOnlyRepo = Make(null, v1, null, null);
+        Check("releases off: no release due", false, SourceSync.ReleaseDue(sourceOnlyRepo, S(releases: false)));
+        Check("... the Download is Git's when it downloads the source code", true, SourceSync.OnlySourceDue(sourceOnlyRepo, S(releases: false)));
+        Check("... nothing at all without it", "False|False",
+            $"{SourceSync.ReleaseDue(own2, S(releases: false))}|{SourceSync.OnlySourceDue(own2, S(releases: false))}");
+        Repo releasesOffBehind = Make(v1, v2, "aaa1", "bbb2");
+        Repo releasesOffCloned = Make(null, v2, "aaa1", "bbb2");
+        Check("... Update All: no newer release, the clones behind", "behind|cloned",
+            string.Join("|", SourceSync.UpdateAllList([releasesOffBehind, releasesOffCloned, sourceOnlyRepo], S(releases: false))
+                .Select(r => r == releasesOffBehind ? "behind" : r == releasesOffCloned ? "cloned" : "other")));
+        Check("... with the repository's own Download releases: the newer release", true,
+            SourceSync.ReleaseUpdate(new Repo { Path = "o/r", Current = v1, Latest = v2, CheckedAt = seen, DownloadReleases = true }, S(releases: false)));
+
+        // A release with only source code and the repository's own Show source code: not covered.
+        Repo showOwn = Make(null, s1, null, null);
+        showOwn.ShowSource = true;
+        Check("only source code, its own Show source code on: the release's, not covered", "False|True",
+            $"{SourceSync.ReleaseCovered(showOwn, S())}|{SourceSync.ReleaseDue(showOwn, S())}");
+        Check("... covered again with releases off in both places", true, SourceSync.ReleaseCovered(showOwn, S(releases: false)));
+
+        // Ignore releases on refresh: the source code still pending, as for any repository.
+        Repo ignoredBehind = Make(v1, v1, "aaa1", "bbb2");
+        ignoredBehind.IgnoreOnRefresh = true;
+        Check("releases ignored on refresh: its source code still pending", "True|True",
+            $"{SourceSync.Pending(ignoredBehind, everyRepo: false)}|{SourceSync.OnlySourceDue(ignoredBehind, S())}");
 
         // ----- finding Git -----
 
@@ -2709,6 +2826,12 @@ internal static class Tests
         repo.IgnoreSource = true;
         RepoStore.Save(repo);
         Check("ignore source saved", true, RepoStore.Get(id)!.IgnoreSource);
+        Check("download releases and show source code, its own: off by default", "False|False",
+            $"{RepoStore.Get(id)!.DownloadReleases}|{RepoStore.Get(id)!.ShowSource}");
+        repo.DownloadReleases = true;
+        repo.ShowSource = true;
+        RepoStore.Save(repo);
+        Check("... saved", "True|True", $"{RepoStore.Get(id)!.DownloadReleases}|{RepoStore.Get(id)!.ShowSource}");
         Check("no clone yet", null, RepoStore.Get(id)!.Source);
 
         var when = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
@@ -2742,10 +2865,19 @@ internal static class Tests
         Check("... imported back", true, DataTransfer.Parse(json).Repos.Single().IgnoreSource);
         Check("... a file from before it: off", false,
             DataTransfer.Parse(json.Replace("\"ignoreSource\": true", "\"other2\": 1", StringComparison.Ordinal)).Repos.Single().IgnoreSource);
+        Check("download releases and show source code exported", true,
+            json.Contains("\"downloadReleases\": true", StringComparison.Ordinal) && json.Contains("\"showSource\": true", StringComparison.Ordinal));
+        Check("... imported back", "True|True",
+            $"{DataTransfer.Parse(json).Repos.Single().DownloadReleases}|{DataTransfer.Parse(json).Repos.Single().ShowSource}");
+        string older = json.Replace("\"downloadReleases\": true", "\"other3\": 1", StringComparison.Ordinal)
+            .Replace("\"showSource\": true", "\"other4\": 1", StringComparison.Ordinal);
+        Check("... a file from before them: off, the Files tab deciding", "False|False",
+            $"{DataTransfer.Parse(older).Repos.Single().DownloadReleases}|{DataTransfer.Parse(older).Repos.Single().ShowSource}");
         RepoStore.Delete(id);
         DataTransfer.Import(DataTransfer.Parse(json));
         Repo? back = RepoStore.List().FirstOrDefault(r => r.Path == "full/source");
         Check("... and saved by the import, with its own setting", "True|True", $"{back?.FullSource}|{back?.IgnoreSource}");
+        Check("... and its own releases settings", "True|True", $"{back?.DownloadReleases}|{back?.ShowSource}");
         RepoStore.Delete([.. RepoStore.List().Where(r => r.Path == "full/source").Select(r => r.Id)]);
 
         AutoCheck.SetCheckSource(true);
@@ -2757,6 +2889,14 @@ internal static class Tests
         PreferenceStore.SetFullSource(true);
         Check("full source: on", true, PreferenceStore.FullSource());
         PreferenceStore.SetFullSource(false);
+
+        // On in a new database, and in one from before the option (no value saved), as the user asked.
+        Check("download releases: on by default", "True|", $"{PreferenceStore.DownloadReleases()}|{PreferenceStore.Get("DownloadReleases")}");
+        PreferenceStore.SetDownloadReleases(false);
+        Check("... can be turned off", false, PreferenceStore.DownloadReleases());
+        PreferenceStore.SetDownloadReleases(true);
+        Check("... and on again", true, PreferenceStore.DownloadReleases());
+        Check("the settings together, as saved", new DownloadSettings(true, false, false), DownloadSettings.Saved());
 
         // ----- the Source folder among the other files -----
 
@@ -2833,8 +2973,31 @@ internal static class Tests
             (File.GetAttributes(Path.Combine(bin, "Source", ".git", "HEAD")) & FileAttributes.ReadOnly) != 0);
         Check("the folder, empty now, removed", false, Directory.Exists(folder));
 
+        // ----- Redownload of the source code: the clone alone to the Recycle Bin -----
+
+        Directory.Delete(bin, recursive: true);
+        recycled.Clear();
+        string again = Touch(Path.Combine(folder, "Source", ".git", "HEAD"), "ref: refs/heads/main");
+        File.SetAttributes(again, FileAttributes.ReadOnly);
+        Touch(Path.Combine(folder, "Source.part", "half"));
+        Touch(Path.Combine(folder, "app (v1).zip"));
+        Check("redownload: the clone went", null, RepoRemoval.RecycleSource(RepoStore.Get(repo.Id)!, filters, recycle: Recycle));
+        Check("... with one cut off half-made, and nothing else", "Source|Source.part|app (v1).zip",
+            string.Join("|", recycled.Order(StringComparer.Ordinal)) + "|" + string.Join("|", Directory.EnumerateFileSystemEntries(folder).Select(Path.GetFileName)));
+        Check("... its read-only mark taken off first", false,
+            (File.GetAttributes(Path.Combine(bin, "Source", ".git", "HEAD")) & FileAttributes.ReadOnly) != 0);
+
+        // Windows asked to delete it for good (names too long for the Recycle Bin), and the user said no.
+        Touch(Path.Combine(folder, "Source", ".git", "HEAD"), "ref: refs/heads/main");
+        string? kept = RepoRemoval.RecycleSource(RepoStore.Get(repo.Id)!, filters,
+            recycle: paths => [.. paths.Select(p => (p, "not deleted, as asked"))]);
+        Check("not moved: said, and the clone left as it was",
+            "the Source folder was not moved to the Recycle Bin (not deleted, as asked), so it was not downloaded again.|True",
+            $"{kept}|{File.Exists(Path.Combine(folder, "Source", ".git", "HEAD"))}");
+
         RepoStore.Delete(repo.Id);
         Directory.Delete(bin, recursive: true);
+        Directory.Delete(folder, recursive: true);
     }
 
     /// <summary>

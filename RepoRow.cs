@@ -166,7 +166,7 @@ internal sealed class RepoRow : Control
         }
 
         RepoStatus status = VersionState.StatusOf(Repo);
-        bool releaseDue = status is RepoStatus.Update or RepoStatus.Download;
+        bool releaseDue = SourceSync.ReleaseDue(Repo, Settings);
 
         // The source code brought with Git comes through this button too, as
         // the user asked (Refresh only finds out): Download for a first clone,
@@ -244,7 +244,7 @@ internal sealed class RepoRow : Control
             new Rectangle(left, pathTop, Math.Max(0, leftWidth - markSize - Scaled(8)), smallHeight));
 
         // Red: the last check got no answer. Grey: not everything is synced —
-        // ignored on refresh, its source code ignored, or files left out of
+        // its releases ignored on refresh, its source code ignored, or files left out of
         // the clone (see RowMark for which wins).
         MarkKind kind = RowMark.Of(Repo, FullSourceForAll);
 
@@ -385,6 +385,15 @@ internal sealed class RepoRow : Control
     /// than every row asking the database at every paint.
     /// </summary>
     internal static bool FullSourceForAll { get; set; }
+
+    /// <summary>The Files tab's "Show source code with releases", read with <see cref="FullSourceForAll"/>.</summary>
+    internal static bool ShowSourceWithReleases { get; set; }
+
+    /// <summary>The Files tab's "Download releases", read with <see cref="FullSourceForAll"/>.</summary>
+    internal static bool DownloadReleasesForAll { get; set; } = true;
+
+    /// <summary>The three together, as the download rules take them (<see cref="SourceSync"/>).</summary>
+    internal static DownloadSettings Settings => new(DownloadReleasesForAll, ShowSourceWithReleases, FullSourceForAll);
 
     /// <summary>The last source code sync failed, and the repo still downloads its source.</summary>
     internal static bool SourceFailed(Repo repo) => RowMark.SourceFailed(repo, FullSourceForAll);

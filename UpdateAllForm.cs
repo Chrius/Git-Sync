@@ -27,7 +27,7 @@ internal sealed class UpdateAllForm : Form
         public Site? Site { get; } = site;
 
         /// <summary>Its release is as it should be: only the source code has something to bring (no files to choose).</summary>
-        public bool SourceOnly { get; } = VersionState.StatusOf(repo) != RepoStatus.Update;
+        public bool SourceOnly { get; } = !SourceSync.ReleaseUpdate(repo, RepoRow.Settings);
         public Step Step { get; set; } = Step.Pending;
 
         /// <summary>Why it failed, or the warnings of a download that worked (old files in use).</summary>
@@ -273,7 +273,7 @@ internal sealed class UpdateAllForm : Form
             return;
         }
 
-        List<ReleaseFile> files = release.Offered(PreferenceStore.ShowSource());
+        List<ReleaseFile> files = release.Offered(SourceSync.ShowSourceWanted(item.Repo, RepoRow.Settings));
 
         if (files.Count == 0)
         {
