@@ -21,13 +21,18 @@ internal sealed class SearchBox : Panel
     /// <summary>Enter: the owner applies the search at once instead of waiting for the typing to pause.</summary>
     internal event EventHandler? Submitted;
 
-    internal SearchBox(string placeholder)
+    /// <param name="hintWhileFocused">
+    /// The hint stays while the caret is in the empty field: the file filter of
+    /// Update All has the focus as soon as the window opens, and without its
+    /// hint it was a box with nothing to say what it is for.
+    /// </param>
+    internal SearchBox(string placeholder, bool hintWhileFocused = false)
     {
         BackColor = Theme.Field;
         DoubleBuffered = true;
         Cursor = Cursors.IBeam;
 
-        _field = new HintTextBox(placeholder)
+        _field = new HintTextBox(placeholder, hintWhileFocused)
         {
             BorderStyle = BorderStyle.None,
             BackColor = Theme.Field,
@@ -54,6 +59,9 @@ internal sealed class SearchBox : Panel
         _field.Focus();
         _field.SelectAll();
     }
+
+    /// <summary>Empties the field, as the × does: the owner hears it as a change.</summary>
+    internal void Clear() => _field.Clear();
 
     private int Scaled(int value) => LogicalToDeviceUnits(value);
 
@@ -217,7 +225,8 @@ internal sealed class SearchBox : Panel
     /// is typed: at the top left of its formatting rectangle. The built-in
     /// PlaceholderText is drawn one pixel to the right and one lower, so the
     /// words jumped as soon as the first key was typed. Like the built-in one,
-    /// the hint shows only while the field is empty and not focused.
+    /// the hint shows only while the field is empty and not focused — or, for a
+    /// field asked to keep it, while it is empty.
     /// </summary>
     private sealed class HintTextBox : TextBox
     {
@@ -236,14 +245,28 @@ internal sealed class SearchBox : Panel
         // A field, not a property: a public-facing property on a control must
         // declare how the designer saves it (WFO1000), and this one never is.
         private readonly string _hint;
+        private readonly bool _whileFocused;
 
-        internal HintTextBox(string hint) => _hint = hint;
+        internal HintTextBox(string hint, bool whileFocused)
+        {
+            _hint = hint;
+            _whileFocused = whileFocused;
+        }
+
+        /// <summary>
+        /// Enter, and Escape while something is typed, belong to the field: in a
+        /// dialog they would otherwise reach its Accept and Cancel buttons first,
+        /// and Enter in the file filter of Bulk Download started the download.
+        /// An empty field lets Escape close the dialog, as anywhere else.
+        /// </summary>
+        protected override bool IsInputKey(Keys keyData) =>
+            keyData == Keys.Enter || (keyData == Keys.Escape && TextLength > 0) || base.IsInputKey(keyData);
 
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
 
-            if (m.Msg != WmPaint || TextLength > 0 || Focused || _hint.Length == 0)
+            if (m.Msg != WmPaint || TextLength > 0 || (Focused && !_whileFocused) || _hint.Length == 0)
             {
                 return;
             }

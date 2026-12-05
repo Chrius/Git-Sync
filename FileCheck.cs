@@ -74,6 +74,46 @@ internal static partial class FileCheck
         return adopted;
     }
 
+    /// <summary>
+    /// Every file of the repository's Current version is gone from the disk
+    /// (deleted by hand): Refresh then has it downloaded again, as the user
+    /// asked. Not when one file is left — the user kept what they wanted —
+    /// nor with no file recorded ("Forget Missing Files" dropped them).
+    /// A download folder, or a custom folder's drive, that is not there says
+    /// nothing about the files: a drive not connected would otherwise have
+    /// every repository on it downloaded again, the reason <see cref="Run"/> stops too.
+    /// </summary>
+    internal static bool CurrentGone(Repo repo)
+    {
+        if (repo.Current is null || repo.CurrentFiles.Count == 0)
+        {
+            return false;
+        }
+
+        string root = Path.GetFullPath(DownloadRoot.Current);
+
+        foreach (string file in repo.CurrentFiles)
+        {
+            string full = DownloadPaths.ToAbsolute(file);
+
+            if (File.Exists(full))
+            {
+                return false;
+            }
+
+            bool holderThere = DownloadRoot.IsInside(full, root)
+                ? Directory.Exists(root)
+                : Path.GetPathRoot(full) is { Length: > 0 } drive && Directory.Exists(drive);
+
+            if (!holderThere)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     internal static FileCheckResult Run()
     {
         List<Repo> repos = RepoStore.List();

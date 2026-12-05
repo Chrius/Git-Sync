@@ -69,6 +69,7 @@ internal static class Tests
         TestRewrittenHistory();
         TestDownloadQueue();
         TestFileCheck();
+        TestGoneFiles();
         TestDownloadRoot();
         TestRepoFolders();
         TestTakenFolders();
@@ -661,6 +662,36 @@ internal static class Tests
         Check("saved with one line per pattern", "*.tar.gz\n*-linux-*", PreferenceStore.IgnoredFiles());
         Check("read back as two patterns", 2, FileFilters.Saved().Count);
         PreferenceStore.SetIgnoredFiles(before);
+
+        // The filter box of Update All and Bulk Download: every word typed, anywhere in the name.
+        static bool Finds(string name, string typed) => FileSearch.Parse(typed).Matches(name);
+
+        Check("filter: nothing typed keeps every file", true, Finds("app-1.0-windows-x64.zip", "  "));
+        Check("filter: part of the name", true, Finds("app-1.0-windows-x64.zip", "windows"));
+        Check("filter: case ignored", true, Finds("App-Setup-2.0.exe", "setup"));
+        Check("filter: every word, apart and in any order", true, Finds("app-1.0-windows-x64.zip", "x64 win"));
+        Check("filter: one word missing leaves it out", false, Finds("app-1.0-windows-x64.zip", "win arm64"));
+        Check("filter: other files left out", false, Finds("app-1.0-linux-x64.tar.gz", "windows"));
+        Check("filter: dots and dashes typed as they are", true, Finds("app-1.0-linux-x64.tar.gz", ".tar.gz"));
+        Check("filter: accents ignored", true, Finds("Pokémon-pack.zip", "pokemon"));
+        Check("filter: what an empty list says", "No files match \"win arm64\".",
+            FileFilters.NoMatchText(FileSearch.Parse(" win  arm64 "), ignoredHidden: false));
+        Check("... with ignored files hidden too", "No files match \"x\".\nShow All Files also looks among the ignored files.",
+            FileFilters.NoMatchText(FileSearch.Parse("x"), ignoredHidden: true));
+        Check("filter: nothing typed is empty", "True|False", $"{FileSearch.Parse(" ").IsEmpty}|{FileSearch.Parse("*.zip").IsEmpty}");
+
+        // * and ?: a pattern for the whole name, as in Settings → Files.
+        Check("filter: *.zip, a zip", true, Finds("app-1.0-windows-x64.zip", "*.zip"));
+        Check("... not a name that only has .zip inside", false, Finds("app.zip.sha256", "*.zip"));
+        Check("... while a plain .zip finds both", "True|True", $"{Finds("app.zip.sha256", ".zip")}|{Finds("app.zip", ".zip")}");
+        Check("filter: app* only at the start", "True|False", $"{Finds("app-1.0.zip", "app*")}|{Finds("my-app-1.0.zip", "app*")}");
+        Check("filter: stars around, anywhere", true, Finds("app-1.0-windows-x64.zip", "*win*x64*"));
+        Check("filter: win*x64 needs the name to start with win, as in Settings", false, Finds("app-windows-x64.zip", "win*x64"));
+        Check("filter: ? is one character", "True|False", $"{Finds("app-v1.zip", "app-v?.zip")}|{Finds("app-v10.zip", "app-v?.zip")}");
+        Check("filter: case ignored in patterns too", true, Finds("App-Setup.EXE", "*setup*.exe"));
+        Check("filter: a pattern and a word together", "True|False",
+            $"{Finds("app-windows.zip", "*.zip win")}|{Finds("app-linux.zip", "*.zip win")}");
+        Check("filter: what was typed, as said back", "*.zip win", FileSearch.Parse("  *.zip   win ").Text);
     }
 
     private static void TestSourceHead()
@@ -1316,6 +1347,85 @@ internal static class Tests
         }
 
         static string AppAbsoluteFolder(string relative) => Path.GetDirectoryName(DownloadPaths.ToAbsolute(relative))!;
+    }
+
+    /// <summary>A version's files deleted by hand: found by Refresh, downloaded again.</summary>
+    private static void TestGoneFiles()
+    {
+        Section("Files deleted from the disk");
+
+        Site github = SiteStore.List().First(s => s.Host == "github.com");
+        var repo = new Repo { Name = "Gone", SiteId = github.Id, Path = "gone/app", Folder = "GoneTest", KeepPrevious = true };
+        RepoStore.Save(repo);
+        string folder = DownloadPaths.RepoFolder(repo, []);
+        var v1 = new VersionRef("v1", new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), VersionKind.Release);
+        var v2 = new VersionRef("v2", new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero), VersionKind.Release);
+        string zip = Touch(Path.Combine(folder, "app (v1).zip"));
+        string tar = Touch(Path.Combine(folder, "app (v1).tar.gz"));
+        RepoStore.SetCurrent(repo.Id, v1, [DownloadPaths.ToRelative(zip), DownloadPaths.ToRelative(tar)]);
+
+        Check("both files there: not gone", false, FileCheck.CurrentGone(RepoStore.Get(repo.Id)!));
+        File.Delete(tar);
+        Check("one left: the user kept it, not gone", false, FileCheck.CurrentGone(RepoStore.Get(repo.Id)!));
+        File.Delete(zip);
+        Repo deleted = RepoStore.Get(repo.Id)!;
+        Check("both deleted: gone", true, FileCheck.CurrentGone(deleted));
+        Directory.Delete(folder, recursive: true);
+        Check("its folder deleted too: gone", true, FileCheck.CurrentGone(deleted));
+        Check("nothing downloaded: not gone", false, FileCheck.CurrentGone(new Repo { CurrentFiles = deleted.CurrentFiles }));
+        Check("no file recorded (forgotten in Check Files): not gone", false, FileCheck.CurrentGone(new Repo { Current = v1 }));
+
+        string absent = Path.Combine(AppPaths.BaseDir, "GoneRoot", "not there");
+
+        try
+        {
+            // The download folder not there (its drive not connected): nothing said about the files in it.
+            DownloadRoot.SetCustom(absent);
+            Check("download folder not there: not gone", false,
+                FileCheck.CurrentGone(new Repo { Current = v1, CurrentFiles = [Path.Combine(absent, "X", "app (v1).zip")] }));
+        }
+        finally
+        {
+            DownloadRoot.SetCustom(null);
+        }
+
+        // A custom folder on a drive that is not connected.
+        if (Enumerable.Range('D', 23).Select(c => $"{(char)c}:\\").FirstOrDefault(d => !Directory.Exists(d)) is { } noDrive)
+        {
+            Check("a custom folder's drive not there: not gone", false,
+                FileCheck.CurrentGone(new Repo { Current = v1, CurrentFiles = [noDrive + @"Games\app (v1).zip"] }));
+        }
+
+        // Saved by Refresh only over the files it looked at; cleared by a download.
+        RepoStore.SetCurrentGone(repo.Id, true, deleted.CurrentFiles);
+        Check("saved and read back", true, RepoStore.Get(repo.Id)!.CurrentGone);
+        RepoStore.SetCurrentGone(repo.Id, false, ["other (v0).zip"]);
+        Check("not saved over files recorded since (a download meanwhile)", true, RepoStore.Get(repo.Id)!.CurrentGone);
+
+        // The same version downloaded again: replaced, not kept beside itself, though Keep previous versions is on.
+        string part = Touch(Path.Combine(folder, "app (v1).zip.part"), "again");
+        List<string> warnings = Downloader.Finish(RepoStore.Get(repo.Id)!, folder, [(part, zip)], v1, redownload: true);
+        Repo again = RepoStore.Get(repo.Id)!;
+        Check("downloaded again: no warnings", 0, warnings.Count);
+        Check("... no longer gone", false, again.CurrentGone);
+        Check("... its file there and recorded", $"True|{DownloadPaths.ToRelative(zip)}", $"{File.Exists(zip)}|{string.Join("|", again.CurrentFiles)}");
+        Check("... no previous version kept of itself", 0, RepoStore.PreviousVersions(repo.Id).Count);
+
+        // A newer version over deleted files: nothing of the old one is kept.
+        File.Delete(zip);
+        RepoStore.SetCurrentGone(repo.Id, true, again.CurrentFiles);
+        string newZip = Path.Combine(folder, "app (v2).zip");
+        warnings = Downloader.Finish(RepoStore.Get(repo.Id)!, folder, [(Touch(newZip + ".part", "v2"), newZip)], v2, redownload: false);
+        Repo newer = RepoStore.Get(repo.Id)!;
+        Check("newer version over deleted files: Current, not gone", "v2|False", $"{newer.Current?.Tag}|{newer.CurrentGone}");
+        Check("... no kept version without files", 0, RepoStore.PreviousVersions(repo.Id).Count);
+
+        RepoStore.SetCurrentGone(repo.Id, true, newer.CurrentFiles);
+        RepoStore.SetFiles(repo.Id, [], []);
+        Check("files forgotten (Check Files): no longer gone", false, RepoStore.Get(repo.Id)!.CurrentGone);
+
+        RepoStore.Delete(repo.Id);
+        Directory.Delete(folder, recursive: true);
     }
 
     private static void TestFileCheck()
@@ -2772,6 +2882,31 @@ internal static class Tests
         ignoredBehind.IgnoreOnRefresh = true;
         Check("releases ignored on refresh: its source code still pending", "True|True",
             $"{SourceSync.Pending(ignoredBehind, everyRepo: false)}|{SourceSync.OnlySourceDue(ignoredBehind, S())}");
+
+        // Files deleted from the disk, as Refresh found: downloaded again, from the row and Update All.
+        Repo gone = Make(v1, v1, null, null, own: false);
+        gone.CurrentGone = true;
+        Repo goneOlder = Make(v1, v2, null, null, own: false);
+        goneOlder.CurrentGone = true;
+        Check("files deleted: the release is due again", "Redownload|True|True",
+            $"{VersionState.StatusOf(gone)}|{SourceSync.ReleaseDue(gone, S())}|{SourceSync.ReleaseUpdate(gone, S())}");
+        Check("... with a newer version too: that one, the same way", "Redownload|True",
+            $"{VersionState.StatusOf(goneOlder)}|{SourceSync.ReleaseUpdate(goneOlder, S())}");
+        Check("... in Update All, beside a newer release", "gone|goneOlder|newRelease",
+            string.Join("|", SourceSync.UpdateAllList([gone, goneOlder, newRelease, Make(v1, v1, null, null, own: false)], S())
+                .Select(r => r == gone ? "gone" : r == goneOlder ? "goneOlder" : r == newRelease ? "newRelease" : "other")));
+        Repo upToDate = Make(v1, v1, null, null, own: false);
+        upToDate.Name = "Alpha";
+        gone.Name = "Zed";
+        Check("... and with the updates in Updates on Top", "Zed|Alpha",
+            string.Join("|", RepoSorting.Sort([upToDate, gone], RepoOrder.UpdatesFirst, everyRepo: false).Select(r => r.Name)));
+        Check("... not with releases off: they are not downloaded", "False|False",
+            $"{SourceSync.ReleaseDue(gone, S(releases: false))}|{SourceSync.UpdateAllList([gone], S(releases: false)).Count > 0}");
+        Repo goneSource = Make(v1, s1, "aaa1", "aaa1");
+        goneSource.CurrentGone = true;
+        Check("... nor a release only of source code that the clone covers", false, SourceSync.ReleaseDue(goneSource, S()));
+        Check("... nor a version never downloaded: a plain Download", RepoStatus.Download,
+            VersionState.StatusOf(new Repo { Path = "o/r", Latest = v1, CheckedAt = seen, CurrentGone = true }));
 
         // ----- finding Git -----
 

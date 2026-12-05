@@ -72,7 +72,7 @@ internal static class RepoSorting
     private static bool InFirstGroup(Repo repo, RepoOrder order, bool everyRepo) => order switch
     {
         RepoOrder.NotDownloadedFirst => repo.Current is null,
-        RepoOrder.UpdatesFirst => VersionState.StatusOf(repo) == RepoStatus.Update,
+        RepoOrder.UpdatesFirst => VersionState.UpdateDue(VersionState.StatusOf(repo)),
         RepoOrder.SelectedFirst => repo.Selected is { } selected
             && (repo.Latest is not { } latest || !VersionState.SameVersion(selected, latest)),
         RepoOrder.IgnoredFirst => repo.IgnoreOnRefresh || RowMark.SourceIgnored(repo, everyRepo),

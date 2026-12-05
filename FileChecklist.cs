@@ -12,6 +12,11 @@ namespace GitSync;
 /// Files matching the ignored files of Settings > Files are left out, until
 /// "Show All Files" brings them back for this list; every new list starts
 /// filtered again. A file left out is never downloaded, ticked or not.
+///
+/// With a filter box (Update All), what is typed there narrows the list
+/// further, on top of the ignored files, Show All Files or not: a filter for
+/// this window only, as the user asked, instead of a pattern in Settings.
+/// Files it hides are left out the same way; their ticks come back with them.
 /// </summary>
 internal sealed class FileChecklist : UserControl
 {
@@ -27,6 +32,7 @@ internal sealed class FileChecklist : UserControl
             + (Ignored ? "    \u00b7 ignored" : string.Empty);
     }
 
+    private readonly SearchBox? _search;
     private readonly Panel _frame;
     private readonly CheckedListBox _list;
     private readonly Label _message;
@@ -43,6 +49,12 @@ internal sealed class FileChecklist : UserControl
     private FileFilters _filters = FileFilters.None;
     private bool _showingAll;
 
+    /// <summary>What the filter box asks for; empty keeps every file.</summary>
+    private FileSearch _filter = FileSearch.None;
+
+    /// <summary>A message stands in for the list ("Loading files…"): typing in the filter leaves it there.</summary>
+    private bool _showingMessage;
+
     /// <summary>
     /// True while the list is checked by code (filling it, All / None): those
     /// changes are reported once at the end instead of item by item.
@@ -51,9 +63,25 @@ internal sealed class FileChecklist : UserControl
 
     internal event EventHandler? SelectionChanged;
 
-    internal FileChecklist()
+    /// <param name="filter">A filter box above the list (Update All).</param>
+    internal FileChecklist(bool filter = false)
     {
         BackColor = Theme.Background;
+
+        if (filter)
+        {
+            _search = new SearchBox("Filter files", hintWhileFocused: true);
+            _search.QueryChanged += (_, _) =>
+            {
+                _filter = FileSearch.Parse(_search.Query);
+
+                if (!_showingMessage)
+                {
+                    Fill();
+                }
+            };
+            Controls.Add(_search);
+        }
 
         _frame = new Panel { BackColor = Theme.Field, Padding = new Padding(6, 4, 2, 4) };
 
@@ -134,17 +162,37 @@ internal sealed class FileChecklist : UserControl
         base.OnSizeChanged(e);
 
         int buttonsTop = Height - _all.Height;
-        _frame.SetBounds(0, 0, Width, Math.Max(20, buttonsTop - 8));
+        int listTop = 0;
+
+        if (_search is not null)
+        {
+            _search.SetBounds(0, 0, Width, SearchHeight);
+            listTop = SearchHeight + 8;
+        }
+
+        _frame.SetBounds(0, listTop, Width, Math.Max(20, buttonsTop - 8 - listTop));
         _all.Location = new Point(0, buttonsTop);
         _none.Location = new Point(_all.Right + 6, buttonsTop);
         _showAll.Location = new Point(Width - _showAll.Width, buttonsTop);
     }
+
+    /// <summary>The filter box's height, the list below it.</summary>
+    internal const int SearchHeight = 26;
+
+    /// <summary>
+    /// Empties the filter box: Update All does it each time it moves on to the
+    /// next repository, after Update or Ignore alike, so every repository
+    /// starts unfiltered, as the user asked — what was typed was for the files
+    /// of the one before.
+    /// </summary>
+    internal void ClearFilter() => _search?.Clear();
 
     internal void SetFiles(IReadOnlyList<ReleaseFile> files, ISet<string> preChecked)
     {
         _files = files;
         _filters = FileFilters.Saved();
         _showingAll = false;
+        _showingMessage = false;
         _ticked.Clear();
 
         // Ticked: what matched last time, and a single file shown, the obvious choice.
@@ -153,7 +201,9 @@ internal sealed class FileChecklist : UserControl
             _ticked.Add(file);
         }
 
-        if (Shown() is [var only])
+        // Whatever the filter box narrows it to: the single file of the
+        // version, not the only one left by what was typed.
+        if (NotIgnored() is [var only])
         {
             _ticked.Add(only);
         }
@@ -163,6 +213,7 @@ internal sealed class FileChecklist : UserControl
 
     internal void SetMessage(string text)
     {
+        _showingMessage = true;
         _files = [];
         _ticked.Clear();
         _list.Items.Clear();
@@ -175,11 +226,16 @@ internal sealed class FileChecklist : UserControl
         SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private List<ReleaseFile> Shown() => _showingAll ? [.. _files] : [.. _files.Where(f => !_filters.Hides(f.Name))];
+    /// <summary>The files the ignored files leave, or all of them with Show All Files.</summary>
+    private List<ReleaseFile> NotIgnored() => _showingAll ? [.. _files] : [.. _files.Where(f => !_filters.Hides(f.Name))];
 
-    /// <summary>The list again, after a new release or Show All Files.</summary>
+    /// <summary>Those, narrowed by the filter box.</summary>
+    private List<ReleaseFile> Shown() => [.. NotIgnored().Where(f => _filter.Matches(f.Name))];
+
+    /// <summary>The list again, after a new release, Show All Files or the filter box.</summary>
     private void Fill()
     {
+        List<ReleaseFile> notIgnored = NotIgnored();
         List<ReleaseFile> shown = Shown();
         int hidden = _files.Count(f => _filters.Hides(f.Name));
 
@@ -195,13 +251,17 @@ internal sealed class FileChecklist : UserControl
         _list.EndUpdate();
         _filling = false;
 
+        // Nothing left to show: said why — what was typed, or the ignored files.
+        bool filteredOut = shown.Count == 0 && notIgnored.Count > 0;
         bool allHidden = shown.Count == 0 && hidden > 0;
-        _message.Text = allHidden
+        _message.Text = filteredOut
+            ? FileFilters.NoMatchText(_filter, hidden > 0 && !_showingAll)
+            : allHidden
             ? (hidden == 1 ? "The only file" : $"All {hidden} files") + " of this version match the ignored files "
               + "in Settings > Files.\nShow All Files lists them."
             : string.Empty;
-        _message.Visible = allHidden;
-        _list.Visible = !allHidden;
+        _message.Visible = filteredOut || allHidden;
+        _list.Visible = !_message.Visible;
 
         SetButtonsEnabled(shown.Count > 1);
         _showAll.Enabled = hidden > 0;

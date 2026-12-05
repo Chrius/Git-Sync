@@ -530,8 +530,11 @@ internal sealed class MainForm : Form
 
     private Site? SiteOf(Repo repo) => _sites.FirstOrDefault(s => s.Id == repo.SiteId);
 
-    /// <summary>Repos Update All would go through: not the ones already downloading from their row.</summary>
-    /// <summary>A newer release, or source code to bring for a repo already downloaded (see <see cref="SourceSync.UpdateAllList"/>).</summary>
+    /// <summary>
+    /// Repos Update All would go through: a newer release, files deleted from
+    /// the disk, or source code to bring for a repo already downloaded (see
+    /// <see cref="SourceSync.UpdateAllList"/>) — not the ones already downloading from their row.
+    /// </summary>
     private List<Repo> PendingUpdates() =>
         [.. SourceSync.UpdateAllList(_repos, RepoRow.Settings).Where(r => !_downloads.ContainsKey(r.Id))];
 
@@ -1086,6 +1089,7 @@ internal sealed class MainForm : Form
         if (site is null)
         {
             RepoStore.SetError(repo.Id, "Its site was deleted in Settings.", now);
+            NoteGoneFiles(repo);
             ReloadRepo(repo.Id);
             return true;
         }
@@ -1111,8 +1115,31 @@ internal sealed class MainForm : Form
             return false;
         }
 
+        NoteGoneFiles(repo);
         ReloadRepo(repo.Id);
         return true;
+    }
+
+    /// <summary>
+    /// A refresh also looks at the disk, as the user asked: a version whose
+    /// files were all deleted is downloaded again from the row's button and
+    /// Update All. Decided here, not by the list or at the download, so every
+    /// download keeps working as it did. Not while the repo is downloading:
+    /// its files are changing.
+    /// </summary>
+    private void NoteGoneFiles(Repo repo)
+    {
+        if (_downloads.ContainsKey(repo.Id))
+        {
+            return;
+        }
+
+        bool gone = FileCheck.CurrentGone(repo);
+
+        if (gone != repo.CurrentGone)
+        {
+            RepoStore.SetCurrentGone(repo.Id, gone, repo.CurrentFiles);
+        }
     }
 
     // ---------- downloads ----------
@@ -1266,12 +1293,16 @@ internal sealed class MainForm : Form
                 }
             });
 
+            // The version whose files were deleted, downloaded again: its record
+            // is replaced, as by Redownload, never kept beside itself as a previous version.
+            bool again = redownload || (repo.CurrentGone && repo.Current is { } current && VersionState.SameVersion(target, current));
+
             DownloadOutcome outcome = await Downloader.DownloadAsync(
-                site, repo, _filters, release, chosen, progress, _closing.Token, redownload);
+                site, repo, _filters, release, chosen, progress, _closing.Token, again);
 
             string text = outcome.Warnings.Count > 0
                 ? $"{repo.Name}: " + string.Join(" ", outcome.Warnings)
-                : $"{repo.Name}: {tag} downloaded {(redownload ? "again " : "")}"
+                : $"{repo.Name}: {tag} downloaded {(again ? "again " : "")}"
                   + (chosen.Count == 1 ? "(1 file)." : $"({chosen.Count} files).");
             Color color = outcome.Warnings.Count > 0 ? Theme.Amber : Theme.DimText;
 

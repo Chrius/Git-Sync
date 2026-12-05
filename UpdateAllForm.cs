@@ -78,7 +78,7 @@ internal sealed class UpdateAllForm : Form
 
         Text = "Update All";
         ShowIcon = false;
-        ClientSize = new Size(620, 560);
+        ClientSize = new Size(620, 594);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -92,7 +92,7 @@ internal sealed class UpdateAllForm : Form
 
         Controls.Add(DarkControls.CreateLabel(
             // "A new version" is not what a repo with only source code to bring has.
-            _items.Any(i => i.SourceOnly)
+            _items.Any(i => i.SourceOnly || i.Repo.CurrentGone)
                 ? _items.Count == 1 ? "1 repository has updates:" : $"{_items.Count} repositories have updates:"
                 : _items.Count == 1 ? "1 repository has a new version:" : $"{_items.Count} repositories have a new version:",
             Edge, 12));
@@ -139,10 +139,11 @@ internal sealed class UpdateAllForm : Form
         };
         Controls.Add(_title);
 
-        _files = new FileChecklist { Bounds = new Rectangle(Edge, 232, width, 214) };
+        // The filter box at its top: the list keeps its height, the window grows by that row.
+        _files = new FileChecklist(filter: true) { Bounds = new Rectangle(Edge, 232, width, 214 + FileChecklist.SearchHeight + 8) };
         Controls.Add(_files);
 
-        _progress = new ProgressStrip { Bounds = new Rectangle(Edge, 456, width, 6) };
+        _progress = new ProgressStrip { Bounds = new Rectangle(Edge, _files.Bottom + 10, width, 6) };
         Controls.Add(_progress);
 
         // Two lines: what is downloading now, and the last thing that went
@@ -151,7 +152,7 @@ internal sealed class UpdateAllForm : Form
         _status = new Label
         {
             AutoSize = false,
-            Bounds = new Rectangle(Edge, 466, width, 18),
+            Bounds = new Rectangle(Edge, _progress.Bottom + 4, width, 18),
             ForeColor = Theme.DimText,
             AutoEllipsis = true
         };
@@ -160,7 +161,7 @@ internal sealed class UpdateAllForm : Form
         _problem = new Label
         {
             AutoSize = false,
-            Bounds = new Rectangle(Edge, 486, width, 18),
+            Bounds = new Rectangle(Edge, _status.Bottom + 2, width, 18),
             ForeColor = Theme.Error,
             AutoEllipsis = true
         };
@@ -197,6 +198,10 @@ internal sealed class UpdateAllForm : Form
     }
 
     private static string Describe(VersionRef? version) => version is null ? "—" : version.DisplayTag;
+
+    /// <summary>The version on disk, "(deleted)" when Refresh found its files gone: "v1.0 (deleted)  →  v1.0" is downloaded again.</summary>
+    private static string DescribeCurrent(Repo repo) =>
+        repo.CurrentGone && repo.Current is not null ? Describe(repo.Current) + " (deleted)" : Describe(repo.Current);
 
     /// <summary>"source code  7fd1a60  →  1a2b3c4", or "not downloaded" before the first clone.</summary>
     private static string DescribeSource(Repo repo)
@@ -247,7 +252,7 @@ internal sealed class UpdateAllForm : Form
             return;
         }
 
-        _title.Text = $"{item.Repo.Name}:  {Describe(item.Repo.Current)}  →  {Describe(target)}";
+        _title.Text = $"{item.Repo.Name}:  {DescribeCurrent(item.Repo)}  →  {Describe(target)}";
 
         if (item.Site is null || target is null)
         {
@@ -322,6 +327,7 @@ internal sealed class UpdateAllForm : Form
         _downloads.Add(item, _cancel.Token);
         ShowDownloadStatus();
 
+        _files.ClearFilter();
         await ShowItemAsync(_index + 1);
     }
 
@@ -338,8 +344,9 @@ internal sealed class UpdateAllForm : Form
         // out something unrelated, or a broken build). Asked, then, whether to
         // stay on the version on disk: pinned there, it is not offered as an
         // update again; otherwise it is only skipped this time. Not for the
-        // source code alone: there is no version to stay on.
-        if (!item.SourceOnly && item.Repo.Current is { } current)
+        // source code alone: there is no version to stay on, nor for one whose
+        // files were deleted from the disk.
+        if (!item.SourceOnly && !item.Repo.CurrentGone && item.Repo.Current is { } current)
         {
             DialogResult answer = DarkMessageBox.Show(this,
                 $"Stay on {current.DisplayTag} for \"{item.Repo.Name}\"?\n\n"
@@ -353,6 +360,7 @@ internal sealed class UpdateAllForm : Form
                 RepoStore.SetSelected(item.Repo.Id, current);
                 item.Step = Step.Kept;
                 AnyUpdated = true;
+                _files.ClearFilter();
                 await ShowItemAsync(_index + 1);
                 return;
             }
@@ -363,6 +371,7 @@ internal sealed class UpdateAllForm : Form
             item.Step = Step.Ignored;
         }
 
+        _files.ClearFilter();
         await ShowItemAsync(_index + 1);
     }
 
@@ -396,8 +405,12 @@ internal sealed class UpdateAllForm : Form
             // Only the source code: no release files to fetch.
             if (!item.SourceOnly)
             {
+                // The version whose files were deleted, the same one again: replaced, as by Redownload.
+                bool again = fresh.CurrentGone && fresh.Current is { } current
+                    && VersionState.SameVersion(item.Release!.ToVersion(), current);
+
                 DownloadOutcome outcome = await Downloader.DownloadAsync(
-                    item.Site!, fresh, _filters, item.Release!, item.Chosen, progress, cancel);
+                    item.Site!, fresh, _filters, item.Release!, item.Chosen, progress, cancel, again);
                 problems.AddRange(outcome.Warnings);
             }
 
@@ -590,7 +603,7 @@ internal sealed class UpdateAllForm : Form
 
         TextRenderer.DrawText(e.Graphics, item.Repo.Name, _queue.Font, name, Theme.Text, Flags);
         TextRenderer.DrawText(e.Graphics,
-            item.SourceOnly ? DescribeSource(item.Repo) : $"{Describe(item.Repo.Current)}  →  {Describe(VersionState.Target(item.Repo))}",
+            item.SourceOnly ? DescribeSource(item.Repo) : $"{DescribeCurrent(item.Repo)}  →  {Describe(VersionState.Target(item.Repo))}",
             _queue.Font, versions, Theme.DimText, Flags);
 
         (string text, Color color) = item.Step switch

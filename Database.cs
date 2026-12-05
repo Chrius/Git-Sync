@@ -128,6 +128,9 @@ internal static class Database
         EnsureColumn(connection, "Repos", "DownloadReleases", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(connection, "Repos", "ShowSource", "INTEGER NOT NULL DEFAULT 0");
 
+        // Current's files all deleted from the disk, as Refresh last found.
+        EnsureColumn(connection, "Repos", "CurrentGone", "INTEGER NOT NULL DEFAULT 0");
+
         EnsureSites(connection);
     }
 

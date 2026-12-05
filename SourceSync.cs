@@ -134,12 +134,16 @@ internal static partial class SourceSync
     /// "Download releases" asks for, and that the full source code does not cover.
     /// </summary>
     internal static bool ReleaseDue(Repo repo, DownloadSettings settings) =>
-        ReleasesWanted(repo, settings) && VersionState.StatusOf(repo) is RepoStatus.Update or RepoStatus.Download
+        ReleasesWanted(repo, settings)
+        && VersionState.StatusOf(repo) is RepoStatus.Update or RepoStatus.Download or RepoStatus.Redownload
         && !ReleaseCovered(repo, settings);
 
-    /// <summary>A newer release than the one on disk, to download as <see cref="ReleaseDue"/> says.</summary>
+    /// <summary>
+    /// A newer release than the one on disk, or the one on disk again when its
+    /// files were deleted, to download as <see cref="ReleaseDue"/> says.
+    /// </summary>
     internal static bool ReleaseUpdate(Repo repo, DownloadSettings settings) =>
-        ReleasesWanted(repo, settings) && VersionState.StatusOf(repo) == RepoStatus.Update && !ReleaseCovered(repo, settings);
+        ReleasesWanted(repo, settings) && VersionState.UpdateDue(VersionState.StatusOf(repo)) && !ReleaseCovered(repo, settings);
 
     /// <summary>
     /// What Update All goes through: a newer release, as before, and the

@@ -19,7 +19,7 @@ internal static class RepoStore
         SelectedTag, SelectedDate, SelectedKind,
         CurrentFiles, Error, CheckedAt, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases,
         FullSource, SourceCommit, SourceDate, SourceBranch, SourceError, SourceLatest, IgnoreSource, SourceLeftOut,
-        SourceUnpinned, DownloadReleases, ShowSource
+        SourceUnpinned, DownloadReleases, ShowSource, CurrentGone
         """;
 
     internal static List<Repo> List()
@@ -75,7 +75,8 @@ internal static class RepoStore
         SourceLatest = reader.IsDBNull(27) ? null : reader.GetString(27),
         IgnoreSource = reader.GetInt64(28) != 0,
         DownloadReleases = reader.GetInt64(31) != 0,
-        ShowSource = reader.GetInt64(32) != 0
+        ShowSource = reader.GetInt64(32) != 0,
+        CurrentGone = reader.GetInt64(33) != 0
     };
 
     /// <summary>Tag, date and kind live in three consecutive columns.</summary>
@@ -260,12 +261,29 @@ internal static class RepoStore
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
             UPDATE Repos SET CurrentTag = $currentTag, CurrentDate = $currentDate, CurrentKind = $currentKind,
-                             CurrentFiles = $files
+                             CurrentFiles = $files, CurrentGone = 0
              WHERE Id = $id
             """;
         command.Parameters.AddWithValue("$id", id);
         command.Parameters.AddWithValue("$files", string.Join("\n", files));
         AddVersion(command, "current", current);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// What Refresh found of Current's files on the disk: all gone, or not.
+    /// Saved only while the files are still those it looked at — a download
+    /// that finished meanwhile has recorded new ones, which are there, and
+    /// its clear mark is not undone by a look taken before it.
+    /// </summary>
+    internal static void SetCurrentGone(long id, bool gone, IReadOnlyList<string> files)
+    {
+        using SqliteConnection connection = Database.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "UPDATE Repos SET CurrentGone = $gone WHERE Id = $id AND CurrentFiles = $files";
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$gone", gone ? 1 : 0);
+        command.Parameters.AddWithValue("$files", string.Join("\n", files));
         command.ExecuteNonQuery();
     }
 
@@ -305,7 +323,7 @@ internal static class RepoStore
             command.Transaction = transaction;
             command.CommandText = """
                 UPDATE Repos SET CurrentTag = $currentTag, CurrentDate = $currentDate, CurrentKind = $currentKind,
-                                 CurrentFiles = $files
+                                 CurrentFiles = $files, CurrentGone = 0
                  WHERE Id = $id
                 """;
             command.Parameters.AddWithValue("$id", id);
@@ -321,6 +339,8 @@ internal static class RepoStore
     /// <summary>
     /// The download folder was renamed or moved (Edit): the files are the same,
     /// their paths are new. Current's files and every kept version's, together.
+    /// Also Check Files and Bulk Download. The files changed, so what Refresh
+    /// found of the old ones on the disk no longer holds: it looks again next time.
     /// </summary>
     internal static void SetFiles(long id, IReadOnlyList<string> currentFiles, IReadOnlyList<PreviousVersion> previous)
     {
@@ -330,7 +350,7 @@ internal static class RepoStore
         using (SqliteCommand command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "UPDATE Repos SET CurrentFiles = $files WHERE Id = $id";
+            command.CommandText = "UPDATE Repos SET CurrentFiles = $files, CurrentGone = 0 WHERE Id = $id";
             command.Parameters.AddWithValue("$id", id);
             command.Parameters.AddWithValue("$files", string.Join("\n", currentFiles));
             command.ExecuteNonQuery();

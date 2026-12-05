@@ -51,6 +51,6 @@ internal static class RepoSearch
         return words.Length == 0 ? [.. repos] : [.. repos.Where(r => Matches(r, words))];
     }
 
-    private static bool Contains(string text, string word) =>
+    internal static bool Contains(string text, string word) =>
         CultureInfo.InvariantCulture.CompareInfo.IndexOf(text, word, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
 }

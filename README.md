@@ -20,7 +20,9 @@ folders of your own, and downloads the releases you pick.
   checked shows a red ✕ with the reason.
 - **Download and Update.** You see a release's files before anything is downloaded and pick
   which ones; the next update pre-selects the same files. **Update All** walks through every
-  repository with a newer version, one at a time.
+  repository with a newer version, one at a time. When the files of the version you have are
+  all deleted from the disk, Refresh notices: the row offers Download again, and Update All
+  lists it, marked *(deleted)*.
 - **Redownload.** Right-click → *Redownload* lists the files of the version you have again,
   so a wrong pick can be fixed: tick the right file, untick the wrong one and it is deleted.
   For a repository with the full source code, it also asks whether to download that again:
@@ -34,7 +36,12 @@ folders of your own, and downloads the releases you pick.
   (below); with it, a release that is only source code is left aside unless its source code is
   shown with releases.
 - **Choose what is listed.** Settings → Files hides files by name, one pattern per line
-  (`*.tar.gz`, `*-linux-*`); *Show All Files* brings them back for that time.
+  (`*.tar.gz`, `*-linux-*`); *Show All Files* brings them back for that time. Update All and
+  Bulk Download also have a *Filter files* box above their files, for that window only: it
+  lists just the files whose names have every word typed (`win x64`), on top of the hidden
+  ones, and only ticked files it shows are downloaded. A word with `*` or `?` is a pattern
+  for the whole name, as in Settings (`*.zip`, `app-v?.*`). It starts empty, and Update All empties
+  it again for each repository, after Update or Ignore.
 - **The full source code, kept current with Git.** *Download the full source code with Git*
   (Settings → Files for every repository, or a repository's Edit window for that one) clones
   each repository into a `Source` folder inside its own folder, and then only updates it. The

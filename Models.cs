@@ -147,6 +147,14 @@ internal sealed class Repo
     /// <summary>Paths, relative to the exe, of the files saved for Current.</summary>
     public List<string> CurrentFiles { get; set; } = [];
 
+    /// <summary>
+    /// Every file of Current was gone from the disk when Refresh last looked
+    /// (deleted by hand): the version is downloaded again, from the row's
+    /// button and Update All, as the user asked. Found by Refresh and saved,
+    /// so the list never looks at the disk for each row; a download clears it.
+    /// </summary>
+    public bool CurrentGone { get; set; }
+
     /// <summary>Why the last check failed; empty when it worked.</summary>
     public string Error { get; set; } = string.Empty;
 

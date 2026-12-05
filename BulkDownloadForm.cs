@@ -15,6 +15,10 @@ namespace GitSync;
 /// the other download windows, until "Show All Files"; so are pre-releases
 /// with "Ignore pre-releases". Files already on disk are shown ticked and
 /// greyed: they are not downloaded again.
+///
+/// The filter box above the list narrows it further, on top of the ignored
+/// files, Show All Files or not — a filter for this window only, empty each
+/// time it opens, as the user asked. Versions with no file left are hidden.
 /// </summary>
 internal sealed class BulkDownloadForm : Form
 {
@@ -44,6 +48,7 @@ internal sealed class BulkDownloadForm : Form
     private readonly Site _site;
     private readonly List<PreviousVersion> _kept;
     private readonly Label _keepNote;
+    private readonly SearchBox _search;
     private readonly Panel _frame;
     private readonly ListBox _list;
     private readonly Label _message;
@@ -58,6 +63,10 @@ internal sealed class BulkDownloadForm : Form
     private readonly HashSet<ReleaseFile> _ticked = [];
     private FileFilters _filters = FileFilters.None;
     private bool _showingAll;
+
+    /// <summary>What the filter box asks for; empty keeps every file.</summary>
+    private FileSearch _filter = FileSearch.None;
+
     private IntPtr _checkTheme;
 
     /// <summary>The ticked files, by version, newest first. Files already on disk are left out.</summary>
@@ -71,9 +80,10 @@ internal sealed class BulkDownloadForm : Form
 
         Text = "Bulk Download";
         ShowIcon = false;
-        ClientSize = new Size(640, 560);
+        // One row taller than before the filter box, so the list kept its height.
+        ClientSize = new Size(640, 594);
         FormBorderStyle = FormBorderStyle.Sizable;
-        MinimumSize = new Size(480, 400);
+        MinimumSize = new Size(480, 434);
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
@@ -104,7 +114,22 @@ internal sealed class BulkDownloadForm : Form
         };
         Controls.Add(_keepNote);
 
-        int listTop = _keepNote.Top + _keepNote.PreferredHeight + 10;
+        _search = new SearchBox("Filter files", hintWhileFocused: true)
+        {
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+        _search.SetBounds(16, _keepNote.Top + _keepNote.PreferredHeight + 10, ClientSize.Width - 32, FileChecklist.SearchHeight);
+        _search.QueryChanged += (_, _) =>
+        {
+            _filter = FileSearch.Parse(_search.Query);
+
+            if (_groups.Count > 0)
+            {
+                Fill();
+            }
+        };
+
+        int listTop = _search.Bottom + 8;
 
         var cancel = new Button
         {
@@ -206,9 +231,11 @@ internal sealed class BulkDownloadForm : Form
         _list.HandleDestroyed += (_, _) => CloseCheckTheme();
         DarkControls.UseDarkScrollbars(_list);
 
+        // Only what is shown, as None in the other download windows: ticks
+        // hidden by the filter box come back with it.
         _none.Click += (_, _) =>
         {
-            _ticked.Clear();
+            _ticked.ExceptWith(_groups.SelectMany(ShownFiles));
             _list.Invalidate();
             UpdateSummary();
         };
@@ -225,6 +252,7 @@ internal sealed class BulkDownloadForm : Form
         _frame.Controls.Add(_list);
         _frame.Controls.Add(_message);
 
+        Controls.Add(_search);
         Controls.Add(_frame);
         Controls.Add(_none);
         Controls.Add(_showAll);
@@ -352,7 +380,8 @@ internal sealed class BulkDownloadForm : Form
     /// </summary>
     private void PlaceList()
     {
-        int top = _keepNote.Top + _keepNote.PreferredHeight + 10;
+        _search.Top = _keepNote.Top + _keepNote.PreferredHeight + 10;
+        int top = _search.Bottom + 8;
         _frame.SetBounds(_frame.Left, top, _frame.Width, _frame.Bottom - top);
     }
 
@@ -401,33 +430,42 @@ internal sealed class BulkDownloadForm : Form
         return new VersionGroup(release, files, saved, string.Join(" · ", marks));
     }
 
-    /// <summary>The rows again, after the versions arrived or Show All Files; ticks and scroll stay.</summary>
+    /// <summary>The rows again, after the versions arrived, Show All Files or the filter box; ticks and scroll stay.</summary>
     private void Fill()
     {
         int top = _list.TopIndex;
-        int hidden = 0;
+        int hidden = _groups.Sum(group => group.Files.Count(file => _filters.Hides(file.Name)));
 
         _list.BeginUpdate();
         _list.Items.Clear();
 
         foreach (VersionGroup group in _groups)
         {
+            List<ReleaseFile> shown = ShownFiles(group);
+
+            // A version the filter box leaves without files is not listed; with
+            // nothing typed, every version is, as before.
+            if (!_filter.IsEmpty && shown.Count == 0)
+            {
+                continue;
+            }
+
             _list.Items.Add(new HeaderRow(group));
 
-            foreach (ReleaseFile file in group.Files)
+            foreach (ReleaseFile file in shown)
             {
-                bool ignored = _filters.Hides(file.Name);
-                hidden += ignored ? 1 : 0;
-
-                if (!ignored || _showingAll)
-                {
-                    _list.Items.Add(new FileRow(group, file, ignored));
-                }
+                _list.Items.Add(new FileRow(group, file, _filters.Hides(file.Name)));
             }
         }
 
         _list.EndUpdate();
         _list.TopIndex = Math.Min(top, Math.Max(0, _list.Items.Count - 1));
+
+        // Everything filtered out: said in place of an empty list.
+        bool noMatch = _list.Items.Count == 0;
+        _message.Text = noMatch ? FileFilters.NoMatchText(_filter, hidden > 0 && !_showingAll) : string.Empty;
+        _message.Visible = noMatch;
+        _list.Visible = !noMatch;
 
         _none.Enabled = true;
         _showAll.Enabled = hidden > 0;
@@ -438,8 +476,9 @@ internal sealed class BulkDownloadForm : Form
         UpdateSummary();
     }
 
+    /// <summary>The files the ignored files leave, or all with Show All Files, narrowed by the filter box.</summary>
     private List<ReleaseFile> ShownFiles(VersionGroup group) =>
-        _showingAll ? group.Files : [.. group.Files.Where(f => !_filters.Hides(f.Name))];
+        [.. group.Files.Where(f => (_showingAll || !_filters.Hides(f.Name)) && _filter.Matches(f.Name))];
 
     /// <summary>Files that can be ticked: shown, and not on disk already.</summary>
     private List<ReleaseFile> Tickable(VersionGroup group) => [.. ShownFiles(group).Where(f => !group.Saved.Contains(f))];

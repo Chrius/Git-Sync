@@ -14,7 +14,14 @@ internal enum RepoStatus
     Update,
 
     /// <summary>Nothing downloaded yet.</summary>
-    Download
+    Download,
+
+    /// <summary>
+    /// Downloaded, but every file of that version was deleted from the disk,
+    /// as Refresh found: downloaded again (the target version — a newer one
+    /// if there is one), from the row's button and Update All.
+    /// </summary>
+    Redownload
 }
 
 /// <summary>Decides what a repo's button offers, and which repos Update All goes through.</summary>
@@ -38,6 +45,11 @@ internal static class VersionState
         if (repo.Current is null)
         {
             return RepoStatus.Download;
+        }
+
+        if (repo.CurrentGone)
+        {
+            return RepoStatus.Redownload;
         }
 
         return NeedsUpdate(target, repo.Current, pinned: repo.Selected is not null)
@@ -71,7 +83,13 @@ internal static class VersionState
         string.Equals(a.Tag, b.Tag, StringComparison.Ordinal)
         && (a.Kind == VersionKind.Commit) == (b.Kind == VersionKind.Commit);
 
+    /// <summary>
+    /// A release to bring for a repo already downloaded once: a newer
+    /// version, or the one whose files were deleted from the disk.
+    /// </summary>
+    internal static bool UpdateDue(RepoStatus status) => status is RepoStatus.Update or RepoStatus.Redownload;
+
     /// <summary>Repos Update All goes through: only those already downloaded once.</summary>
     internal static List<Repo> PendingUpdates(IEnumerable<Repo> repos) =>
-        [.. repos.Where(r => StatusOf(r) == RepoStatus.Update)];
+        [.. repos.Where(r => UpdateDue(StatusOf(r)))];
 }

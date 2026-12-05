@@ -175,11 +175,19 @@ internal sealed class RepoRow : Control
 
         _action.Progress = null;
         _action.Enabled = true;
+        // Files deleted from the disk: Download, as for a version never
+        // downloaded — there is nothing to update — and the tip says why.
         _action.Text = releaseDue
-            ? status == RepoStatus.Download ? "Download" : "Update"
+            ? status is RepoStatus.Download or RepoStatus.Redownload ? "Download" : "Update"
             : Repo.Source is null ? "Download" : "Update";
         _action.Visible = releaseDue || sourceOnly;
-        _tips.SetToolTip(_action, !sourceOnly ? null
+        _tips.SetToolTip(_action, releaseDue
+            ? status == RepoStatus.Redownload && Repo.Current is { } gone
+                ? VersionState.Target(Repo) is { } target && !VersionState.SameVersion(target, gone)
+                    ? $"The files of {gone.DisplayTag} are no longer on disk: downloads {target.DisplayTag}."
+                    : $"The files of {gone.DisplayTag} are no longer on disk: downloads them again."
+                : null
+            : !sourceOnly ? null
             : Repo.Source is null ? "Downloads the full source code with Git."
             : "Updates the full source code with Git: the site has new commits.");
     }
