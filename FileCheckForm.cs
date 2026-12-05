@@ -93,7 +93,8 @@ internal sealed class FileCheckForm : Form
         Controls.Add(_forget);
 
         _tips.SetToolTip(_forget,
-            "Stops listing the missing files in the records. The repository keeps its current version. "
+            "Stops listing the missing files in the records. A current version left with none of its files, "
+          + "or with none on record, is offered for download again. "
           + "A missing source code folder can then be downloaded again with Download / Update.");
 
         AcceptButton = close;
@@ -110,6 +111,13 @@ internal sealed class FileCheckForm : Form
             var (files, clones) =>
                 $"Missing: {Number(files)} of the {FileCheck.Count(result.Checked, "recorded file", "recorded files")} and {Number(clones)} of the {folders}."
         };
+
+        if (result.MissingVersions > 0)
+        {
+            text += result.MissingVersions == 1
+                ? " 1 version has no files on record."
+                : $" {Number(result.MissingVersions)} versions have no files on record.";
+        }
 
         if (result.Adopted > 0)
         {
@@ -225,12 +233,17 @@ internal sealed class FileCheckForm : Form
 
     private void Forget()
     {
-        int files = _missingFiles.Count(m => !m.IsClone);
-        int clones = _missingFiles.Count - files;
+        int files = _missingFiles.Count(m => !m.IsClone && !m.NoFiles);
+        int clones = _missingFiles.Count(m => m.IsClone);
+        int versions = _missingFiles.Count(m => m.NoFiles);
         string folders = FileCheck.Count(clones, "source code folder", "source code folders");
+        string noFiles = FileCheck.Count(versions, "version", "versions") + " with no files on record";
 
         string question = (files, clones) switch
         {
+            (0, 0) => versions == 1
+                ? "Offer the version with no files on record for download again?"
+                : $"Offer the {noFiles} for download again?",
             (1, 0) => "Stop listing the missing file in the records?",
             (_, 0) => $"Stop listing the {Number(files)} missing files in the records?",
             (0, 1) => "Stop listing the missing source code folder in the records?",
@@ -239,6 +252,18 @@ internal sealed class FileCheckForm : Form
         };
 
         string after = clones == 0 ? string.Empty : " The source code can then be downloaded again with Download / Update.";
+
+        if (files > 0)
+        {
+            after += " A current version left with none of its files is offered for download again.";
+        }
+
+        if (versions > 0 && files + clones > 0)
+        {
+            after += versions == 1
+                ? " The version with no files on record is offered for download again too."
+                : $" The {noFiles} are offered for download again too.";
+        }
 
         if (DarkMessageBox.Show(this, question + "\n\nNothing on disk changes." + after, Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)

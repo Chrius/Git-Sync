@@ -70,9 +70,10 @@ folders of your own, and downloads the releases you pick.
   one of yours, or not at all. Repositories already in the list are skipped. Tokens are never
   exported.
 - **Check Files.** Settings → Data lists the downloaded files that are no longer on disk, the
-  source code folders that were deleted, and anything in the download folder that belongs to
-  no repository. *Forget Missing Files* drops them from the records, so a deleted source code
-  folder can be downloaded again.
+  source code folders that were deleted, versions with no files on record, and anything in the
+  download folder that belongs to no repository. *Forget Missing Files* drops them from the
+  records: a version with none of its files left, or none on record, is offered for download
+  again, and so is a deleted source code folder.
 - **Version in every file name.** Files are saved as `name (build-212).zip`, so builds that
   only differ by a hash can be told apart. The repository's `README.md` is saved beside them.
 - **Keep previous versions** per repository, or let each update replace the old files. Keep

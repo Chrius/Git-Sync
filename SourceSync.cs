@@ -130,6 +130,17 @@ internal static partial class SourceSync
         !ShowSourceWanted(repo, settings) && Wanted(repo, settings.FullSource) && VersionState.Target(repo) is { IsSource: true };
 
     /// <summary>
+    /// The same for Redownload, which is of the version on disk: when that one
+    /// is only source code, the full source code covers it, and Redownload is
+    /// of the source code alone — it used to fetch the release, find nothing to
+    /// offer, and say to tick "Show source code with releases" (user's report).
+    /// Not while files of it are on disk (source archives picked while that was
+    /// on): those are what a redownload lists again.
+    /// </summary>
+    internal static bool RedownloadCovered(Repo repo, DownloadSettings settings, bool filesThere) =>
+        !filesThere && !ShowSourceWanted(repo, settings) && Wanted(repo, settings.FullSource) && repo.Current is { IsSource: true };
+
+    /// <summary>
     /// A release to download (Download or Update on the row): one its
     /// "Download releases" asks for, and that the full source code does not cover.
     /// </summary>

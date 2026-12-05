@@ -4,13 +4,16 @@ namespace GitSync;
 
 /// <summary>A file recorded for a repository that is no longer on disk, or its source code clone.</summary>
 /// <param name="Version">The version it belongs to, as shown on screen; for a clone, its branch and commit.</param>
-/// <param name="Path">Relative to the exe, as recorded; for a clone, its Source folder.</param>
+/// <param name="Path">Relative to the exe, as recorded; for a clone, its Source folder; for a version with no files, the repository's folder.</param>
 /// <param name="IsClone">The full source code's clone, not a file.</param>
-internal sealed record MissingFile(long RepoId, string RepoName, string Version, string Path, bool IsClone = false)
+/// <param name="NoFiles">The repository's current version, with no file on record (see <see cref="FileCheck.NoFilesOnRecord"/>).</param>
+internal sealed record MissingFile(long RepoId, string RepoName, string Version, string Path, bool IsClone = false, bool NoFiles = false)
 {
     public string Text => IsClone
         ? $"{RepoName} source code ({Version}): {Path}{System.IO.Path.DirectorySeparatorChar}"
-        : $"{RepoName}{(Version.Length > 0 ? " " + Version : string.Empty)}: {Path}";
+        : NoFiles
+            ? $"{RepoName} {Version}: no files on record ({Path}{System.IO.Path.DirectorySeparatorChar})"
+            : $"{RepoName}{(Version.Length > 0 ? " " + Version : string.Empty)}: {Path}";
 }
 
 /// <summary>What "Check Files" found.</summary>
@@ -26,9 +29,12 @@ internal sealed record MissingFile(long RepoId, string RepoName, string Version,
 internal sealed record FileCheckResult(
     int Checked, List<MissingFile> Missing, List<string> Loose, int Adopted, bool RootMissing = false, int Clones = 0)
 {
-    public int MissingFiles => Missing.Count(m => !m.IsClone);
+    public int MissingFiles => Missing.Count(m => !m.IsClone && !m.NoFiles);
 
     public int MissingClones => Missing.Count(m => m.IsClone);
+
+    /// <summary>Current versions with no file on record: Forget Missing Files offers them again.</summary>
+    public int MissingVersions => Missing.Count(m => m.NoFiles);
 
     /// <summary>"120 recorded files", and the source code folders when there are any: what was checked.</summary>
     public string CheckedText => (Checked, Clones) switch
@@ -39,14 +45,31 @@ internal sealed record FileCheckResult(
             $"{FileCheck.Count(files, "recorded file", "recorded files")} and {FileCheck.Count(clones, "source code folder", "source code folders")}"
     };
 
-    /// <summary>"2 missing files", "1 missing source code folder", or both: no "0 missing files and…".</summary>
-    public string MissingText => (MissingFiles, MissingClones) switch
+    /// <summary>"2 missing files", "1 missing source code folder", or more of them: no "0 missing files and…".</summary>
+    public string MissingText
     {
-        (var files, 0) => FileCheck.Count(files, "missing file", "missing files"),
-        (0, var clones) => FileCheck.Count(clones, "missing source code folder", "missing source code folders"),
-        var (files, clones) =>
-            $"{FileCheck.Count(files, "missing file", "missing files")} and {FileCheck.Count(clones, "missing source code folder", "missing source code folders")}"
-    };
+        get
+        {
+            List<string> parts = [];
+
+            if (MissingFiles > 0 || Missing.Count == 0)
+            {
+                parts.Add(FileCheck.Count(MissingFiles, "missing file", "missing files"));
+            }
+
+            if (MissingClones > 0)
+            {
+                parts.Add(FileCheck.Count(MissingClones, "missing source code folder", "missing source code folders"));
+            }
+
+            if (MissingVersions > 0)
+            {
+                parts.Add(FileCheck.Count(MissingVersions, "version with no files on record", "versions with no files on record"));
+            }
+
+            return parts.Count == 1 ? parts[0] : string.Join(", ", parts[..^1]) + " and " + parts[^1];
+        }
+    }
 }
 
 /// <summary>
@@ -75,19 +98,39 @@ internal static partial class FileCheck
     }
 
     /// <summary>
+    /// The repository's current version has no file on record, and nothing
+    /// says it was deleted: Check Files lists it with the missing files, and
+    /// Forget Missing Files offers it again. Its files were forgotten before
+    /// that marked a version deleted (1.2.5 and earlier), or left in the old
+    /// download folder when a new one was chosen; the user decides, as asked
+    /// (no mark at startup). Its labeled files, when they are in its folder,
+    /// were recorded by <see cref="AdoptDownloads"/> before this is asked.
+    /// Not for a repository whose releases are not downloaded: nothing would be offered.
+    /// </summary>
+    internal static bool NoFilesOnRecord(Repo repo, DownloadSettings settings) =>
+        repo.Current is not null && repo.CurrentFiles.Count == 0 && !repo.CurrentGone && SourceSync.ReleasesWanted(repo, settings);
+
+    /// <summary>
     /// Every file of the repository's Current version is gone from the disk
     /// (deleted by hand): Refresh then has it downloaded again, as the user
-    /// asked. Not when one file is left — the user kept what they wanted —
-    /// nor with no file recorded ("Forget Missing Files" dropped them).
+    /// asked. Not when one file is left — the user kept what they wanted.
+    /// With no file recorded there is nothing to look at, and what was
+    /// decided stands: "Forget Missing Files" marked the version deleted,
+    /// a new download folder without the old files left it up to date.
     /// A download folder, or a custom folder's drive, that is not there says
     /// nothing about the files: a drive not connected would otherwise have
     /// every repository on it downloaded again, the reason <see cref="Run"/> stops too.
     /// </summary>
     internal static bool CurrentGone(Repo repo)
     {
-        if (repo.Current is null || repo.CurrentFiles.Count == 0)
+        if (repo.Current is null)
         {
             return false;
+        }
+
+        if (repo.CurrentFiles.Count == 0)
+        {
+            return repo.CurrentGone;
         }
 
         string root = Path.GetFullPath(DownloadRoot.Current);
@@ -120,7 +163,7 @@ internal static partial class FileCheck
 
         // "Forget Missing Files" after a check like that would wipe every record.
         if (!Directory.Exists(DownloadRoot.Current)
-            && repos.Any(r => r.CurrentFiles.Count > 0 || r.Source is not null || RepoStore.PreviousVersions(r.Id).Count > 0))
+            && repos.Any(r => r.Current is not null || r.Source is not null || RepoStore.PreviousVersions(r.Id).Count > 0))
         {
             return new FileCheckResult(0, [], [], 0, RootMissing: true);
         }
@@ -128,6 +171,7 @@ internal static partial class FileCheck
         int adopted = AdoptDownloads();
         repos = RepoStore.List();
         List<FilterFolder> filters = FilterStore.List();
+        DownloadSettings settings = DownloadSettings.Saved();
 
         var missing = new List<MissingFile>();
         var recorded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -151,7 +195,18 @@ internal static partial class FileCheck
                 }
             }
 
-            Look(repo.Current?.DisplayTag ?? string.Empty, repo.CurrentFiles);
+            // A version marked deleted waits for the download its row offers:
+            // its files are known to be gone, and Forget has nothing to add.
+            if (!repo.CurrentGone)
+            {
+                Look(repo.Current?.DisplayTag ?? string.Empty, repo.CurrentFiles);
+            }
+
+            if (NoFilesOnRecord(repo, settings))
+            {
+                string folder = DownloadPaths.FullFolder(DownloadPaths.RepoFolder(repo, filters));
+                missing.Add(new MissingFile(repo.Id, repo.Name, repo.Current!.DisplayTag, DownloadPaths.ToRelative(folder), NoFiles: true));
+            }
 
             foreach (PreviousVersion kept in RepoStore.PreviousVersions(repo.Id))
             {
@@ -406,8 +461,11 @@ internal static partial class FileCheck
 
     /// <summary>
     /// "Forget Missing Files": the records stop listing files that are gone.
-    /// A kept version left with none is forgotten. Current stays as it is —
-    /// the version is still the one last downloaded, even without its files.
+    /// A kept version left with none is forgotten. Current, with every file
+    /// gone, is marked deleted instead, so Refresh offers it again: the user
+    /// forgets files they deleted to have them downloaded anew, and before,
+    /// such a version stayed up to date with nothing on the disk. A version
+    /// listed with no files on record is marked the same way.
     /// A clone that is gone is forgotten whole: the repository counts as never
     /// cloned, so Download / Update brings its source code again.
     /// </summary>
@@ -427,7 +485,7 @@ internal static partial class FileCheck
                 RepoStore.SetSource(repo.Id, null, string.Empty);
             }
 
-            var gone = new HashSet<string>(repoMissing.Where(m => !m.IsClone).Select(m => m.Path), StringComparer.OrdinalIgnoreCase);
+            var gone = new HashSet<string>(repoMissing.Where(m => !m.IsClone && !m.NoFiles).Select(m => m.Path), StringComparer.OrdinalIgnoreCase);
 
             // Only what is still missing now: a file put back meanwhile stays recorded.
             bool Keep(string file) => !gone.Contains(file) || File.Exists(DownloadPaths.ToAbsolute(file));
@@ -436,7 +494,19 @@ internal static partial class FileCheck
                 .Select(v => v with { Files = [.. v.Files.Where(Keep)] })
                 .Where(v => v.Files.Count > 0)];
 
-            RepoStore.SetFiles(repo.Id, [.. repo.CurrentFiles.Where(Keep)], kept);
+            List<string> current = [.. repo.CurrentFiles.Where(Keep)];
+            bool deleted = repo.Current is not null && current.Count == 0 && (repo.CurrentFiles.Count > 0 || repoMissing.Any(m => m.NoFiles));
+
+            // A version deleted whole keeps its files on record, as when Refresh
+            // finds it deleted: they are what its download ticks again, and with
+            // none left the user would pick every repository's files anew.
+            List<string> files = deleted ? repo.CurrentFiles : current;
+            RepoStore.SetFiles(repo.Id, files, kept);
+
+            if (deleted)
+            {
+                RepoStore.SetCurrentGone(repo.Id, true, files);
+            }
         }
     }
 }

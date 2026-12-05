@@ -1165,9 +1165,13 @@ internal sealed class MainForm : Form
         DownloadSettings settings = RepoRow.Settings;
 
         // Its release files only when "Download releases" asks for them, here or
-        // in the Files tab: a redownload is then only of the source code.
+        // in the Files tab, and the full source code does not cover the version:
+        // a redownload is then only of the source code.
         VersionRef? target = redownload
-            ? SourceSync.ReleasesWanted(repo, settings) ? repo.Current : null
+            ? SourceSync.ReleasesWanted(repo, settings)
+              && !SourceSync.RedownloadCovered(repo, settings, repo.CurrentFiles.Any(f => File.Exists(DownloadPaths.ToAbsolute(f))))
+                ? repo.Current
+                : null
             : VersionState.Target(repo);
 
         if (site is null)

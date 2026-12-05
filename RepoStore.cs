@@ -340,7 +340,10 @@ internal static class RepoStore
     /// The download folder was renamed or moved (Edit): the files are the same,
     /// their paths are new. Current's files and every kept version's, together.
     /// Also Check Files and Bulk Download. The files changed, so what Refresh
-    /// found of the old ones on the disk no longer holds: it looks again next time.
+    /// found of the old ones on the disk no longer holds: it looks again next
+    /// time. With no file left on record there is nothing to look at, and the
+    /// mark stays: a version forgotten in Check Files would otherwise be up to
+    /// date again after its folder was renamed.
     /// </summary>
     internal static void SetFiles(long id, IReadOnlyList<string> currentFiles, IReadOnlyList<PreviousVersion> previous)
     {
@@ -350,7 +353,7 @@ internal static class RepoStore
         using (SqliteCommand command = connection.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "UPDATE Repos SET CurrentFiles = $files, CurrentGone = 0 WHERE Id = $id";
+            command.CommandText = "UPDATE Repos SET CurrentFiles = $files, CurrentGone = CASE WHEN $files = '' THEN CurrentGone ELSE 0 END WHERE Id = $id";
             command.Parameters.AddWithValue("$id", id);
             command.Parameters.AddWithValue("$files", string.Join("\n", currentFiles));
             command.ExecuteNonQuery();

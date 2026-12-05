@@ -1373,7 +1373,9 @@ internal static class Tests
         Directory.Delete(folder, recursive: true);
         Check("its folder deleted too: gone", true, FileCheck.CurrentGone(deleted));
         Check("nothing downloaded: not gone", false, FileCheck.CurrentGone(new Repo { CurrentFiles = deleted.CurrentFiles }));
-        Check("no file recorded (forgotten in Check Files): not gone", false, FileCheck.CurrentGone(new Repo { Current = v1 }));
+        Check("no file recorded, nothing decided: not gone", false, FileCheck.CurrentGone(new Repo { Current = v1 }));
+        Check("no file recorded, marked deleted (Forget Missing Files): stays gone", true,
+            FileCheck.CurrentGone(new Repo { Current = v1, CurrentGone = true }));
 
         string absent = Path.Combine(AppPaths.BaseDir, "GoneRoot", "not there");
 
@@ -1420,9 +1422,70 @@ internal static class Tests
         Check("newer version over deleted files: Current, not gone", "v2|False", $"{newer.Current?.Tag}|{newer.CurrentGone}");
         Check("... no kept version without files", 0, RepoStore.PreviousVersions(repo.Id).Count);
 
-        RepoStore.SetCurrentGone(repo.Id, true, newer.CurrentFiles);
+        // Forget Missing Files: every file of Current forgotten marks it deleted, to download again.
+        File.Delete(newZip);
+        var missing = new MissingFile(repo.Id, repo.Name, "v2", DownloadPaths.ToRelative(newZip));
+        FileCheck.ForgetMissing([missing]);
+        Repo forgotten = RepoStore.Get(repo.Id)!;
+        Check("all of Current forgotten: version kept, deleted", "v2|True", $"{forgotten.Current?.Tag}|{forgotten.CurrentGone}");
+        Check("... its files still on record", DownloadPaths.ToRelative(newZip), string.Join("|", forgotten.CurrentFiles));
+        Check("... so its download ticks them again", "app.zip",
+            string.Join("|", DownloadPaths.PreChecked([new("app.zip", 1, "u"), new("app-linux.tar.gz", 1, "u")], "v2", forgotten.CurrentFiles, "v2")));
+        Check("... Check Files does not list them again", 0, FileCheck.Run().Missing.Count(m => m.RepoId == repo.Id));
+        Check("... Refresh keeps it deleted", true, FileCheck.CurrentGone(forgotten));
+        Check("... and offers it again", RepoStatus.Redownload,
+            VersionState.StatusOf(new Repo { Path = "o/r", Latest = v2, CheckedAt = DateTimeOffset.Now, Current = forgotten.Current, CurrentGone = true }));
+        Check("... with a newer version out, offers that", RepoStatus.Redownload,
+            VersionState.StatusOf(new Repo { Path = "o/r", Latest = v2, CheckedAt = DateTimeOffset.Now, Current = v1, CurrentGone = true }));
+
+        // Its folder renamed, or a Bulk Download of older versions: no file on record still, the mark stays.
         RepoStore.SetFiles(repo.Id, [], []);
-        Check("files forgotten (Check Files): no longer gone", false, RepoStore.Get(repo.Id)!.CurrentGone);
+        Check("files written again, none on record: still deleted", true, RepoStore.Get(repo.Id)!.CurrentGone);
+        RepoStore.SetFiles(repo.Id, [DownloadPaths.ToRelative(newZip)], []);
+        Check("a file on record again: Refresh looks anew", false, RepoStore.Get(repo.Id)!.CurrentGone);
+
+        // Only part of Current forgotten: the user kept the rest, not deleted.
+        string keptZip = Touch(Path.Combine(folder, "app (v2) win.zip"));
+        RepoStore.SetCurrent(repo.Id, v2, [DownloadPaths.ToRelative(newZip), DownloadPaths.ToRelative(keptZip)]);
+        FileCheck.ForgetMissing([missing]);
+        Repo partly = RepoStore.Get(repo.Id)!;
+        Check("part of Current forgotten: not deleted", "1|False", $"{partly.CurrentFiles.Count}|{partly.CurrentGone}");
+
+        // Nothing of Current forgotten (only a kept version's file): not deleted.
+        RepoStore.SetCurrent(repo.Id, v2, [DownloadPaths.ToRelative(keptZip)]);
+        FileCheck.ForgetMissing([new MissingFile(repo.Id, repo.Name, "v1", DownloadPaths.ToRelative(zip))]);
+        Check("a kept version's file forgotten: Current not deleted", false, RepoStore.Get(repo.Id)!.CurrentGone);
+
+        // Forgotten before Forget marked versions deleted: a version with no file on record and no mark.
+        File.Delete(keptZip);
+        RepoStore.SetCurrent(repo.Id, v2, []);
+        Repo unmarked = RepoStore.Get(repo.Id)!;
+        var releasesOn = new DownloadSettings(Releases: true, ShowSource: false, FullSource: false);
+        var releasesOff = new DownloadSettings(Releases: false, ShowSource: false, FullSource: false);
+        Check("no file on record, no mark: asked about", true, FileCheck.NoFilesOnRecord(unmarked, releasesOn));
+        Check("... not when its releases are not downloaded", false, FileCheck.NoFilesOnRecord(unmarked, releasesOff));
+        unmarked.DownloadReleases = true;
+        Check("... but when this repository's own setting downloads them", true, FileCheck.NoFilesOnRecord(unmarked, releasesOff));
+        Check("... not when marked deleted already", false, FileCheck.NoFilesOnRecord(new Repo { Current = v2, CurrentGone = true }, releasesOn));
+        Check("... not with no version", false, FileCheck.NoFilesOnRecord(new Repo(), releasesOn));
+
+        // Its labeled file is in its folder after all: Check Files records it, nothing to ask.
+        Touch(newZip);
+        Check("labeled file in its folder: recorded, not listed", 0, FileCheck.Run().Missing.Count(m => m.RepoId == repo.Id));
+        Check("... it is Current's file now", DownloadPaths.ToRelative(newZip), string.Join("|", RepoStore.Get(repo.Id)!.CurrentFiles));
+
+        File.Delete(newZip);
+        RepoStore.SetCurrent(repo.Id, v2, []);
+        FileCheckResult check = FileCheck.Run();
+        List<MissingFile> listed = [.. check.Missing.Where(m => m.RepoId == repo.Id)];
+        Check("Check Files lists the version with the missing files", 1, listed.Count(m => m.NoFiles));
+        Check("... said as such", $"Gone v2: no files on record ({DownloadPaths.ToRelative(folder)}{Path.DirectorySeparatorChar})", listed[0].Text);
+        Check("... counted apart from the missing files", 0, listed.Count(m => !m.NoFiles));
+
+        FileCheck.ForgetMissing(listed);
+        Repo offered = RepoStore.Get(repo.Id)!;
+        Check("Forget Missing Files: offered for download again", "v2|0|True", $"{offered.Current?.Tag}|{offered.CurrentFiles.Count}|{offered.CurrentGone}");
+        Check("... no longer listed", 0, FileCheck.Run().Missing.Count(m => m.RepoId == repo.Id));
 
         RepoStore.Delete(repo.Id);
         Directory.Delete(folder, recursive: true);
@@ -1538,6 +1601,7 @@ internal static class Tests
             string.Join(",", RepoStore.PreviousVersions(repo.Id).Select(v => v.Version.Tag)));
         Check("forgotten: current version kept", "v2.0.0", RepoStore.Get(repo.Id)!.Current?.Tag);
         Check("forgotten: its file still there kept", 1, RepoStore.Get(repo.Id)!.CurrentFiles.Count);
+        Check("forgotten: one file of it left, not deleted", false, RepoStore.Get(repo.Id)!.CurrentGone);
 
         RepoStore.Delete(repo.Id);
         RepoStore.Delete(moved.Id);
@@ -1704,6 +1768,8 @@ internal static class Tests
         Check("left behind: no file recorded any more", 0, RepoStore.Get(repo.Id)!.CurrentFiles.Count);
         Check("left behind: no kept version", 0, RepoStore.PreviousVersions(repo.Id).Count);
         Check("left behind: the version itself stays", "v2", RepoStore.Get(repo.Id)!.Current?.Tag);
+        Check("left behind: still up to date, not downloaded again", "False|False",
+            $"{RepoStore.Get(repo.Id)!.CurrentGone}|{FileCheck.CurrentGone(RepoStore.Get(repo.Id)!)}");
 
         RepoStore.Delete(repo.Id);
         Directory.Delete(Path.Combine(AppPaths.BaseDir, "RootTest"), recursive: true);
@@ -2792,6 +2858,23 @@ internal static class Tests
         Check("... a repository with no releases, its newest commit: covered", true,
             SourceSync.ReleaseCovered(Make(null, commit, null, null), S(every: false, show: false)));
         Check("... a release with files of its own: never", false, SourceSync.ReleaseCovered(Make(null, v1, null, null), S(every: false, show: false)));
+
+        // Redownload, of the version on disk, when that one is only source code.
+        Repo sourceOnDisk = Make(s1, s1, "aaa1", "aaa1");
+        Check("redownload, current only source code: the source code alone", true,
+            SourceSync.RedownloadCovered(sourceOnDisk, S(every: false, show: false), filesThere: false));
+        Check("... not while files of it are on disk", false, SourceSync.RedownloadCovered(sourceOnDisk, S(every: false, show: false), filesThere: true));
+        Check("... not with Show source code with releases on", false, SourceSync.RedownloadCovered(sourceOnDisk, S(every: false, show: true), filesThere: false));
+        Check("... not without the full source code", false,
+            SourceSync.RedownloadCovered(Make(s1, s1, null, null, own: false), S(every: false, show: false), filesThere: false));
+        Check("... by every repository's setting too", true,
+            SourceSync.RedownloadCovered(Make(s1, s1, null, null, own: false), S(every: true, show: false), filesThere: false));
+        Check("... a commit of a repository with no releases: covered", true,
+            SourceSync.RedownloadCovered(Make(commit, commit, null, null), S(every: false, show: false), filesThere: false));
+        Check("... a release with files of its own: never", false,
+            SourceSync.RedownloadCovered(Make(v1, v1, null, null), S(every: false, show: false), filesThere: false));
+        Check("... nothing on disk: nothing to redownload", false,
+            SourceSync.RedownloadCovered(Make(null, s1, null, null), S(every: false, show: false), filesThere: false));
         Check("covered: no release due, the Download is Git's", "False|True",
             $"{SourceSync.ReleaseDue(onlySource, S(every: false, show: false))}|{SourceSync.OnlySourceDue(onlySource, S(every: false, show: false))}");
         Check("... with Show source code with releases on, the release's as before", "True|False",
@@ -3176,6 +3259,14 @@ internal static class Tests
         Check("... both", "2 missing files and 1 missing source code folder",
             new FileCheckResult(5, [new(1, "a", "v1", "x"), new(1, "a", "v1", "y"), .. missing], [], 0).MissingText);
         Check("what was checked, without files", "2 source code folders", new FileCheckResult(0, [], [], 0, Clones: 2).CheckedText);
+        MissingFile noFiles = new(2, "b", "v2", "b", NoFiles: true);
+        Check("missing: a version with no files on record alone", "1 version with no files on record",
+            new FileCheckResult(0, [noFiles], [], 0).MissingText);
+        Check("... with files and folders", "2 missing files, 1 missing source code folder and 2 versions with no files on record",
+            new FileCheckResult(5, [new(1, "a", "v1", "x"), new(1, "a", "v1", "y"), .. missing, noFiles, noFiles], [], 0).MissingText);
+        Check("... with files", "1 missing file and 1 version with no files on record",
+            new FileCheckResult(5, [new(1, "a", "v1", "x"), noFiles], [], 0).MissingText);
+        Check("nothing missing, as before", "0 missing files", new FileCheckResult(5, [], ["loose"], 0).MissingText);
         Check("... with both", "1,368 recorded files and 1 source code folder", new FileCheckResult(1368, [], [], 0, Clones: 1).CheckedText);
 
         // A Source folder with files but no .git is no clone Git can update.

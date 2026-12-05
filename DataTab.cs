@@ -348,7 +348,10 @@ internal sealed class DataTab : UserControl
 
         if (window.Forgot)
         {
-            ShowResult($"Missing files forgotten. {Count(result.Loose.Count, "item", "items")} in the download folder part of no repository.", Theme.DimText);
+            string forgotten = result.MissingFiles + result.MissingClones > 0 ? "Missing files forgotten. " : string.Empty;
+            string offered = result.MissingVersions == 0 ? string.Empty
+                : $"{Count(result.MissingVersions, "version", "versions")} with no files on record offered for download again. ";
+            ShowResult($"{forgotten}{offered}{Count(result.Loose.Count, "item", "items")} in the download folder part of no repository.", Theme.DimText);
         }
     }
 
