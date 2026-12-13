@@ -60,6 +60,16 @@ internal static class PreferenceStore
 
     internal static void SetMoveOldVersions(bool on) => Set(MoveOldKey, on ? "1" : "0");
 
+    private const string AutoSourceKey = "AutoAcceptSource";
+
+    /// <summary>
+    /// Update All's "Accept source code updates automatically": one setting
+    /// for every repository, remembered between runs. Off until it is ticked.
+    /// </summary>
+    internal static bool AutoAcceptSource() => Get(AutoSourceKey) == "1";
+
+    internal static void SetAutoAcceptSource(bool on) => Set(AutoSourceKey, on ? "1" : "0");
+
     private const string IgnoredFilesKey = "IgnoredFiles";
 
     /// <summary>The Files tab's patterns of file names to hide, one per line (see <see cref="FileFilters"/>).</summary>

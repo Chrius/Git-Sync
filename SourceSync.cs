@@ -162,17 +162,27 @@ internal static partial class SourceSync
     /// download of the source comes with the updates, not with Refresh.
     /// One never downloaded stays with its own Download button, as for its releases.
     /// </summary>
-    /// <remarks>
-    /// A repository with no release files to come — its releases not
-    /// downloaded, or covered by the full source code — counts as downloaded
-    /// once cloned.
-    /// </remarks>
     internal static List<Repo> UpdateAllList(IEnumerable<Repo> repos, DownloadSettings settings) =>
-    [
-        .. repos.Where(r => ReleaseUpdate(r, settings)
-            || ((r.Current is not null || (r.Source is not null && (!ReleasesWanted(r, settings) || ReleaseCovered(r, settings))))
-                && Pending(r, settings.FullSource)))
-    ];
+        [.. repos.Where(r => HasUpdate(r, settings))];
+
+    /// <summary>
+    /// One repository of <see cref="UpdateAllList"/>: what its row's button
+    /// updates. "Updates on Top" goes by it too, so the repositories it puts
+    /// first are the ones with something to update — a version only source
+    /// code, covered by an up-to-date clone, has nothing (user's report).
+    /// </summary>
+    internal static bool HasUpdate(Repo repo, DownloadSettings settings) =>
+        ReleaseUpdate(repo, settings) || (Downloaded(repo, settings) && Pending(repo, settings.FullSource));
+
+    /// <summary>
+    /// Something of the repository is downloaded: its release, or its clone
+    /// when no release files are to come — its releases not downloaded, or
+    /// covered by the full source code. "Not Downloaded on Top" goes by it:
+    /// a repository with no releases, cloned, was put first for its release
+    /// never downloaded, with nothing left to download (user's report).
+    /// </summary>
+    internal static bool Downloaded(Repo repo, DownloadSettings settings) =>
+        repo.Current is not null || (repo.Source is not null && (!ReleasesWanted(repo, settings) || ReleaseCovered(repo, settings)));
 
     /// <summary>
     /// Redownload asks about the source code too: the repository downloads

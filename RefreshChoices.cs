@@ -74,6 +74,24 @@ internal static class RefreshChoices
         return items;
     }
 
+    /// <summary>
+    /// The row menu's Refresh, for one repository, the way the button works
+    /// with "All" selected (user's request): without its full source code,
+    /// one item that checks its releases; with it, the three parts, for that
+    /// repository alone. Releases ignored on refresh leave nothing for them to do.
+    /// </summary>
+    /// <param name="releasesChecked">Its releases are checked on refresh: no "Ignore releases on refresh".</param>
+    /// <param name="withSource">It downloads its full source code (<see cref="SourceSync.Wanted(Repo, bool)"/>).</param>
+    /// <returns>One item for a plain "Refresh", or the items of its submenu.</returns>
+    internal static List<RefreshChoice> ForRepo(bool releasesChecked, bool withSource) => withSource
+        ?
+        [
+            new RefreshChoice("Refresh Everything", RefreshPart.Everything, InFolder: false, Enabled: true),
+            new RefreshChoice("Refresh Releases", RefreshPart.Releases, InFolder: false, releasesChecked),
+            new RefreshChoice("Refresh Source Code", RefreshPart.SourceCode, InFolder: false, Enabled: true)
+        ]
+        : [new RefreshChoice("Refresh", RefreshPart.Releases, InFolder: false, releasesChecked)];
+
     /// <summary>The ignored ones named apart, so the numbers add up to what the status line says.</summary>
     private static string Checked(int checkedCount, int total) =>
         Repositories(checkedCount) + (total > checkedCount ? $", {total - checkedCount} ignored" : string.Empty);

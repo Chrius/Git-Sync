@@ -434,7 +434,7 @@ internal sealed class MainForm : Form
                 ? $"No repositories in \"{folder.Name}\"."
                 : "No repositories yet. Click + to add one.";
 
-        _list.ShowRepos(RepoSorting.Sort(shown, _order, RepoRow.FullSourceForAll), _downloads, empty, keepScroll);
+        _list.ShowRepos(RepoSorting.Sort(shown, _order, RepoRow.Settings), _downloads, empty, keepScroll);
         UpdateSummary();
     }
 
@@ -693,6 +693,17 @@ internal sealed class MainForm : Form
 
         // Above the button: it sits at the bottom of the window.
         _refreshMenu.Show(_refresh, new Point(0, -2), ToolStripDropDownDirection.AboveRight);
+    }
+
+    /// <summary>
+    /// The row menu's Refresh: the button's refresh for this repository alone,
+    /// with its Stop and status line. Not a full check, so the automatic
+    /// check's period goes on.
+    /// </summary>
+    private void RefreshRepo(Repo listed, RefreshPart part)
+    {
+        Repo repo = RepoStore.Get(listed.Id) ?? listed;
+        RefreshRepos([repo], everything: false, releases: part != RefreshPart.SourceCode, source: part != RefreshPart.Releases);
     }
 
     /// <param name="everything">
@@ -1591,7 +1602,7 @@ internal sealed class MainForm : Form
     private void BulkDeleteRepos(Repo clicked)
     {
         FilterFolder? folder = FilterTree.FolderOf(_tree.SelectedNode);
-        List<Repo> listed = RepoSorting.Sort(RepoSearch.Filter(VisibleRepos(_repos), _appliedSearch), _order);
+        List<Repo> listed = RepoSorting.Sort(RepoSearch.Filter(VisibleRepos(_repos), _appliedSearch), _order, RepoRow.Settings);
 
         if (listed.Count == 0)
         {
@@ -1738,6 +1749,8 @@ internal sealed class MainForm : Form
             bulkDelete: () => BulkDeleteRepos(repo),
             openFolder: () => OpenFolder(repo),
             openPage: () => OpenPage(repo),
+            refreshChoices: RefreshChoices.ForRepo(!repo.IgnoreOnRefresh, SourceSync.Wanted(repo, RepoRow.FullSourceForAll)),
+            refresh: _refreshing ? null : part => RefreshRepo(repo, part),
             // Both follow "Download releases": Bulk Download is release files only,
             // and Redownload is then only of the source code.
             bulkDownload: !repo.KeepPrevious || !SourceSync.ReleasesWanted(repo, RepoRow.Settings) || _downloads.ContainsKey(repo.Id)

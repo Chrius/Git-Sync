@@ -53,6 +53,8 @@ internal sealed class UpdateAllForm : Form
     private readonly FlatButton _update;
     private readonly Button _ignore;
     private readonly Button _close;
+    private readonly CheckBox _autoSource;
+    private readonly AutoSourceUpdates _auto = new(PreferenceStore.AutoAcceptSource());
     private readonly ToolTip _tips = new();
     private readonly CancellationTokenSource _cancel = new();
     private readonly DownloadQueue<Item> _downloads;
@@ -180,7 +182,25 @@ internal sealed class UpdateAllForm : Form
         _update.Size = new Size(96, 30);
         _update.Enabled = false;
         _update.Location = new Point(_ignore.Left - 8 - 96, buttonsTop);
-        _update.Click += async (_, _) => await UpdateAsync();
+        _update.Click += async (_, _) =>
+        {
+            _auto.UpdateClicked();
+            await UpdateAsync();
+        };
+
+        // Bottom left, level with the buttons. Saved at once: one setting for
+        // every repository, kept for the next Update All.
+        _autoSource = new CheckBox { Text = "Accept source code updates automatically", AutoSize = true, Checked = _auto.Ticked };
+        _autoSource.Location = new Point(Edge, buttonsTop + ((30 - _autoSource.PreferredSize.Height) / 2));
+        _autoSource.CheckedChanged += (_, _) =>
+        {
+            _auto.SetTicked(_autoSource.Checked);
+            PreferenceStore.SetAutoAcceptSource(_autoSource.Checked);
+        };
+        _tips.SetToolTip(_autoSource,
+            "After you click Update once with this ticked, repositories whose only update is their source code "
+          + "are updated without stopping. Releases still stop for you to choose their files.");
+        Controls.Add(_autoSource);
 
         Controls.Add(_update);
         Controls.Add(_ignore);
@@ -212,6 +232,14 @@ internal sealed class UpdateAllForm : Form
 
     private async Task ShowItemAsync(int index)
     {
+        // "Accept source code updates automatically", once started: source
+        // code updates join the queue without stopping, up to the next release.
+        while (index < _items.Count && _auto.Takes(_items[index].SourceOnly, _items[index].Site is not null))
+        {
+            Queue(_items[index], null, []);
+            index++;
+        }
+
         _index = index;
         _release = null;
         _update.Enabled = false;
@@ -321,14 +349,19 @@ internal sealed class UpdateAllForm : Form
             return;
         }
 
-        item.Release = _release;
+        Queue(item, _release, chosen);
+        _files.ClearFilter();
+        await ShowItemAsync(_index + 1);
+    }
+
+    /// <summary>Into the download queue, with what Update chose (nothing for the source code alone).</summary>
+    private void Queue(Item item, Release? release, List<ReleaseFile> chosen)
+    {
+        item.Release = release;
         item.Chosen = chosen;
         item.Step = Step.Waiting;
         _downloads.Add(item, _cancel.Token);
         ShowDownloadStatus();
-
-        _files.ClearFilter();
-        await ShowItemAsync(_index + 1);
     }
 
     private async Task IgnoreAsync()

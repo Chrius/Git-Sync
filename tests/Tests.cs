@@ -68,6 +68,7 @@ internal static class Tests
         TestLeftOutSubmodule();
         TestRewrittenHistory();
         TestDownloadQueue();
+        TestAutoSourceUpdates();
         TestFileCheck();
         TestGoneFiles();
         TestDownloadRoot();
@@ -1350,6 +1351,69 @@ internal static class Tests
     }
 
     /// <summary>A version's files deleted by hand: found by Refresh, downloaded again.</summary>
+    /// <summary>Update All's "Accept source code updates automatically", in the cases the user described.</summary>
+    private static void TestAutoSourceUpdates()
+    {
+        Section("Accepting source code updates automatically");
+
+        // Goes through a list as the window does: an item taken without stopping, or one the user clicks
+        // Update on ("U"), Ignore ("I") or ticks the box at ("T") / unticks it at ("X") before acting.
+        // Items: "R" a release, "S" only source code, "s" source code whose site is gone.
+        static string Walk(bool ticked, string items, string clicks)
+        {
+            var auto = new AutoSourceUpdates(ticked);
+            var said = new List<string>();
+            int click = 0;
+
+            for (int i = 0; i < items.Length; i++)
+            {
+                bool sourceOnly = items[i] is 'S' or 's';
+
+                if (auto.Takes(sourceOnly, canUpdate: items[i] != 's'))
+                {
+                    said.Add("auto");
+                    continue;
+                }
+
+                // Stopped here: the next click, after any change of the box.
+                while (click < clicks.Length && clicks[click] is 'T' or 'X')
+                {
+                    auto.SetTicked(clicks[click++] == 'T');
+                }
+
+                char action = click < clicks.Length ? clicks[click++] : 'I';
+
+                if (action == 'U')
+                {
+                    auto.UpdateClicked();
+                }
+
+                said.Add(action == 'U' ? "update" : "ignore");
+            }
+
+            return string.Join(" ", said);
+        }
+
+        Check("off: every item waits for its Update", "update update update update", Walk(false, "RSSR", "UUUU"));
+        Check("ticked at a release and Update: the source code after it taken, the next release waits",
+            "update auto auto update auto", Walk(false, "RSSRS", "TUU"));
+        Check("ticked since an earlier time, a source update first: it waits for one Update, then the rest are taken",
+            "update auto update auto", Walk(true, "SSRS", "UU"));
+        Check("ticked since an earlier time, a release first: nothing taken before its Update", "update auto", Walk(true, "RS", "U"));
+        Check("ticked, but Ignore is not Update: nothing taken yet", "ignore update auto", Walk(true, "SSS", "IU"));
+        Check("unticked after starting: it stops at every item again", "update auto update update update", Walk(true, "RSRSS", "UXUUU"));
+        Check("unticked and ticked again: it waits for another Update", "update ignore update auto", Walk(true, "RRSS", "UXTIU"));
+        Check("a source update whose site is gone: it stops there", "update ignore auto", Walk(true, "RsS", "UI"));
+
+        // One setting for every repository, remembered between runs: off until ticked.
+        bool before = PreferenceStore.AutoAcceptSource();
+        Check("off in a new database", false, before);
+        PreferenceStore.SetAutoAcceptSource(true);
+        Check("remembered when ticked", true, PreferenceStore.AutoAcceptSource());
+        PreferenceStore.SetAutoAcceptSource(false);
+        Check("and when unticked", false, PreferenceStore.AutoAcceptSource());
+    }
+
     private static void TestGoneFiles()
     {
         Section("Files deleted from the disk");
@@ -2982,7 +3046,37 @@ internal static class Tests
         upToDate.Name = "Alpha";
         gone.Name = "Zed";
         Check("... and with the updates in Updates on Top", "Zed|Alpha",
-            string.Join("|", RepoSorting.Sort([upToDate, gone], RepoOrder.UpdatesFirst, everyRepo: false).Select(r => r.Name)));
+            string.Join("|", RepoSorting.Sort([upToDate, gone], RepoOrder.UpdatesFirst, S()).Select(r => r.Name)));
+
+        // A version that is only source code, covered by an up-to-date clone (full source code on, "Show source
+        // code with releases" off), has nothing to do and no button. The sorts used to put first a cloned
+        // repository with no releases, never downloaded otherwise, and one whose old commit download was
+        // marked deleted (user's report).
+        var commitNew = new VersionRef("1111111111aaaaaaaaaa", v2.Date, VersionKind.Commit);
+        var commitOld = new VersionRef("2222222222bbbbbbbbbb", v1.Date, VersionKind.Commit);
+        Repo cloned = Make(null, commitNew, "aaa1", "aaa1");
+        cloned.Name = "Cloned";
+        Repo oldGone = Make(commitOld, commitNew, "aaa1", "aaa1");
+        oldGone.Name = "Deleted";
+        oldGone.CurrentGone = true;
+        Repo clonedBehind = Make(null, commitNew, "aaa1", "bbb2");
+        clonedBehind.Name = "Behind";
+        Repo notCloned = Make(null, commitNew, null, "aaa1");
+        notCloned.Name = "Never";
+        List<Repo> covered = [upToDate, cloned, oldGone, clonedBehind, notCloned];
+        string Sorted(RepoOrder order, DownloadSettings settings) => string.Join("|", RepoSorting.Sort(covered, order, settings).Select(r => r.Name));
+        Check("covered by the clone: Updates on Top puts first only the clone behind", "Behind|Alpha|Cloned|Deleted|Never",
+            Sorted(RepoOrder.UpdatesFirst, S(every: false, show: false)));
+        Check("... as Update All lists", "Behind", string.Join("|", SourceSync.UpdateAllList(covered, S(every: false, show: false)).Select(r => r.Name)));
+        Check("... Not Downloaded on Top only the one never cloned", "Never|Alpha|Behind|Cloned|Deleted",
+            Sorted(RepoOrder.NotDownloadedFirst, S(every: false, show: false)));
+        Check("... the rows agree: no button but for those two", "Behind|Never",
+            string.Join("|", covered.Where(r => SourceSync.ReleaseDue(r, S(every: false, show: false)) || SourceSync.Pending(r, everyRepo: false)).Select(r => r.Name)
+                .Order(StringComparer.Ordinal)));
+        Check("with Show source code with releases on, the releases are due again: the deleted one is an update", "Deleted|Alpha|Behind|Cloned|Never",
+            Sorted(RepoOrder.UpdatesFirst, S(every: false, show: true)));
+        Check("... and the ones whose release never came, not downloaded", "Behind|Cloned|Never|Alpha|Deleted",
+            Sorted(RepoOrder.NotDownloadedFirst, S(every: false, show: true)));
         Check("... not with releases off: they are not downloaded", "False|False",
             $"{SourceSync.ReleaseDue(gone, S(releases: false))}|{SourceSync.UpdateAllList([gone], S(releases: false)).Count > 0}");
         Repo goneSource = Make(v1, s1, "aaa1", "aaa1");
@@ -3033,6 +3127,17 @@ internal static class Tests
         Check("source, a folder: what each item does",
             "Everything/all Releases/all Releases/folder SourceCode/all SourceCode/folder",
             string.Join(" ", RefreshChoices.Build(true, "PC", counts)!.Select(c => $"{c.Part}/{(c.InFolder ? "folder" : "all")}")));
+
+        // The row menu's Refresh: one repository, as the button with All selected.
+        static string Parts(List<RefreshChoice> choices) => string.Join(" ", choices.Select(c => c.Part));
+        Check("a row without its source code: one Refresh, of its releases", "Refresh|Releases",
+            Items(RefreshChoices.ForRepo(releasesChecked: true, withSource: false)) + "|" + Parts(RefreshChoices.ForRepo(true, false)));
+        Check("... greyed when its releases are ignored on refresh", "(off) Refresh", Items(RefreshChoices.ForRepo(releasesChecked: false, withSource: false)));
+        Check("a row with its source code: the button's three parts",
+            "Refresh Everything | Refresh Releases | Refresh Source Code|Everything Releases SourceCode",
+            Items(RefreshChoices.ForRepo(true, true)) + "|" + Parts(RefreshChoices.ForRepo(true, true)));
+        Check("... its releases ignored: only that one greyed", "Refresh Everything | (off) Refresh Releases | Refresh Source Code",
+            Items(RefreshChoices.ForRepo(releasesChecked: false, withSource: true)));
 
         // ----- saved, exported, imported -----
 
@@ -4547,10 +4652,10 @@ internal static class Tests
         repos[1].IgnoreSource = true;
         Check("ignored on top: either ignore ticked first, by name, then the rest by name",
             "Bravo#2,Charlie#5,echo#3,alpha#4,alpha#7,delta#1,foxtrot#6",
-            Names(RepoSorting.Sort(repos, RepoOrder.IgnoredFirst, everyRepo: true)));
+            Names(RepoSorting.Sort(repos, RepoOrder.IgnoredFirst, new DownloadSettings(Releases: true, ShowSource: false, FullSource: true))));
         Check("... ignoring the source counts only with every repository's source on",
             "Bravo#2,echo#3,alpha#4,alpha#7,Charlie#5,delta#1,foxtrot#6",
-            Names(RepoSorting.Sort(repos, RepoOrder.IgnoredFirst, everyRepo: false)));
+            Names(RepoSorting.Sort(repos, RepoOrder.IgnoredFirst, new DownloadSettings(Releases: true, ShowSource: false, FullSource: false))));
         Check("... leading articles skipped in each group", "The Ignored,Unticked,The Zebra",
             string.Join(",", RepoSorting.Sort(
                 [

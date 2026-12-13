@@ -5,8 +5,9 @@ namespace GitSync;
 
 /// <summary>
 /// Right-click menu of a row: Edit, Delete, Bulk Delete, Open Folder and
-/// Open Releases Page, then "Bulk Download",
-/// "Redownload" and a "Versions" submenu with every version on the site.
+/// Open Releases Page, then "Refresh" (a submenu when the repository
+/// downloads its full source code), "Bulk Download", "Redownload" and a
+/// "Versions" submenu with every version on the site.
 ///
 /// The versions used to fill this menu itself as they arrived, and a long
 /// list made the menu grow and jump — under the mouse of someone about to
@@ -32,11 +33,13 @@ internal sealed class VersionMenu : ContextMenuStrip
     /// </summary>
     internal event Action<Release?>? LatestFound;
 
+    /// <param name="refreshChoices">From <see cref="RefreshChoices.ForRepo"/>: one item, or a submenu's.</param>
+    /// <param name="refresh">Null greys Refresh out: a refresh is already running.</param>
     /// <param name="bulkDownload">Null greys the item out: the repo does not keep previous versions, or a download of it is running.</param>
     /// <param name="redownload">Null greys the item out: nothing downloaded yet, or a download of this repo is running.</param>
     internal VersionMenu(
         Repo repo, Site site, Action edit, Action delete, Action bulkDelete, Action openFolder, Action openPage,
-        Action? bulkDownload, Action? redownload)
+        IReadOnlyList<RefreshChoice> refreshChoices, Action<RefreshPart>? refresh, Action? bulkDownload, Action? redownload)
     {
         _repo = repo;
         _site = site;
@@ -53,6 +56,7 @@ internal sealed class VersionMenu : ContextMenuStrip
         Items.Add(new ToolStripMenuItem("Open Folder", null, (_, _) => openFolder()));
         Items.Add(new ToolStripMenuItem("Open Releases Page", null, (_, _) => openPage()));
         Items.Add(new ToolStripSeparator());
+        Items.Add(RefreshItem(refreshChoices, refresh));
 
         // Files of many versions at once, kept side by side: only for a repo
         // that keeps previous versions, where more than one can stay on disk.
@@ -69,17 +73,7 @@ internal sealed class VersionMenu : ContextMenuStrip
         });
 
         _versions = new ToolStripMenuItem("Versions");
-
-        // A submenu has a window of its own, with the default (light) look
-        // unless told otherwise.
-        if (_versions.DropDown is ToolStripDropDownMenu dropDown)
-        {
-            dropDown.Renderer = new DarkMenuRenderer();
-            dropDown.BackColor = Theme.Surface;
-            dropDown.ForeColor = Theme.Text;
-            dropDown.ShowImageMargin = true;
-            dropDown.ShowCheckMargin = false;
-        }
+        DarkSubmenu(_versions);
 
         // The placeholder is also what gives "Versions" its arrow before anything is loaded.
         _loading = new ToolStripMenuItem("Loading versions…") { Enabled = false };
@@ -94,6 +88,46 @@ internal sealed class VersionMenu : ContextMenuStrip
         };
 
         Items.Add(_versions);
+    }
+
+    /// <summary>
+    /// "Refresh", for this repository alone: a single item, or a submenu with
+    /// its three parts together, without the lines of the button's menu (user's choice).
+    /// </summary>
+    private static ToolStripMenuItem RefreshItem(IReadOnlyList<RefreshChoice> choices, Action<RefreshPart>? refresh)
+    {
+        ToolStripMenuItem Item(RefreshChoice choice) => new(choice.Text, null, (_, _) => refresh?.Invoke(choice.Part))
+        {
+            Enabled = refresh is not null && choice.Enabled
+        };
+
+        if (choices.Count == 1)
+        {
+            return Item(choices[0]);
+        }
+
+        var item = new ToolStripMenuItem("Refresh") { Enabled = refresh is not null };
+        DarkSubmenu(item);
+
+        foreach (RefreshChoice choice in choices)
+        {
+            item.DropDownItems.Add(Item(choice));
+        }
+
+        return item;
+    }
+
+    /// <summary>A submenu has a window of its own, with the default (light) look unless told otherwise.</summary>
+    private static void DarkSubmenu(ToolStripMenuItem item)
+    {
+        if (item.DropDown is ToolStripDropDownMenu dropDown)
+        {
+            dropDown.Renderer = new DarkMenuRenderer();
+            dropDown.BackColor = Theme.Surface;
+            dropDown.ForeColor = Theme.Text;
+            dropDown.ShowImageMargin = true;
+            dropDown.ShowCheckMargin = false;
+        }
     }
 
     private async void LoadVersions()

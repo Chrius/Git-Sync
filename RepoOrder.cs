@@ -5,10 +5,16 @@ internal enum RepoOrder
 {
     Name,
 
-    /// <summary>Repos with nothing downloaded yet first, then by name.</summary>
+    /// <summary>
+    /// Repos with nothing downloaded yet first, then by name. A clone counts
+    /// when no release files are to come (<see cref="SourceSync.Downloaded"/>).
+    /// </summary>
     NotDownloadedFirst,
 
-    /// <summary>Repos with a newer version than the one on disk first, then by name.</summary>
+    /// <summary>
+    /// Repos with something to update first, then by name: what Update All
+    /// lists and the row's button updates (<see cref="SourceSync.HasUpdate"/>).
+    /// </summary>
     UpdatesFirst,
 
     /// <summary>
@@ -28,15 +34,21 @@ internal enum RepoOrder
 
 internal static class RepoSorting
 {
-    /// <param name="everyRepo">Whether the Files tab's setting downloads every repository's source code.</param>
-    internal static List<Repo> Sort(IEnumerable<Repo> repos, RepoOrder order, bool everyRepo = false)
+    /// <param name="settings">
+    /// The Files tab's settings, as the main window reads them: whether
+    /// releases and the full source code are downloaded decides what is
+    /// left to download or update. Not needed for the order by name.
+    /// </param>
+    internal static List<Repo> Sort(IEnumerable<Repo> repos, RepoOrder order, DownloadSettings? settings = null)
     {
+        DownloadSettings files = settings ?? new DownloadSettings(Releases: true, ShowSource: false, FullSource: false);
+
         // Within each group, by name without its leading article. The fixed
         // culture keeps the order the same on any machine. The full name, then
         // the id, break ties ("The Witcher" and "Witcher"), so rows never swap
         // places from one redraw to the next.
         return [.. repos
-            .OrderBy(r => InFirstGroup(r, order, everyRepo) ? 0 : 1)
+            .OrderBy(r => InFirstGroup(r, order, files) ? 0 : 1)
             .ThenBy(r => SortKey(r.Name), StringComparer.InvariantCultureIgnoreCase)
             .ThenBy(r => r.Name, StringComparer.InvariantCultureIgnoreCase)
             .ThenBy(r => r.Id)];
@@ -69,13 +81,16 @@ internal static class RepoSorting
         return trimmed;
     }
 
-    private static bool InFirstGroup(Repo repo, RepoOrder order, bool everyRepo) => order switch
+    // The first two go by the row's own rules, not the bare version check:
+    // that one put first, with no button to show for it, a version that is
+    // only source code covered by an up-to-date clone (user's report).
+    private static bool InFirstGroup(Repo repo, RepoOrder order, DownloadSettings settings) => order switch
     {
-        RepoOrder.NotDownloadedFirst => repo.Current is null,
-        RepoOrder.UpdatesFirst => VersionState.UpdateDue(VersionState.StatusOf(repo)),
+        RepoOrder.NotDownloadedFirst => !SourceSync.Downloaded(repo, settings),
+        RepoOrder.UpdatesFirst => SourceSync.HasUpdate(repo, settings),
         RepoOrder.SelectedFirst => repo.Selected is { } selected
             && (repo.Latest is not { } latest || !VersionState.SameVersion(selected, latest)),
-        RepoOrder.IgnoredFirst => repo.IgnoreOnRefresh || RowMark.SourceIgnored(repo, everyRepo),
+        RepoOrder.IgnoredFirst => repo.IgnoreOnRefresh || RowMark.SourceIgnored(repo, settings.FullSource),
         _ => false
     };
 

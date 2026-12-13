@@ -15,12 +15,15 @@ folders of your own, and downloads the releases you pick.
   or `owner/repo` has every word typed, inside the selected folder, or everywhere under *All*.
 - **Latest / Current at a glance.** Refresh checks every repository (or only the selected
   folder) and shows the newest version next to the one you have; while it checks, the button
-  turns into **Stop**. Source code is marked **SOURCE**: a release with no files of its own, a
+  turns into **Stop**. Right-click → *Refresh* checks one repository the same way. Source code is marked **SOURCE**: a release with no files of its own, a
   repository with no releases, or the full source code below. A repository that could not be
   checked shows a red ✕ with the reason.
 - **Download and Update.** You see a release's files before anything is downloaded and pick
   which ones; the next update pre-selects the same files. **Update All** walks through every
-  repository with a newer version, one at a time. When the files of the version you have are
+  repository with a newer version, one at a time. With *Accept source code updates
+  automatically* ticked there (it stays ticked), once you click Update, the repositories whose
+  only update is their source code are updated without stopping; releases still wait for you
+  to pick their files. When the files of the version you have are
   all deleted from the disk, Refresh notices: the row offers Download again, and Update All
   lists it, marked *(deleted)*.
 - **Redownload.** Right-click → *Redownload* lists the files of the version you have again,
