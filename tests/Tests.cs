@@ -3077,6 +3077,34 @@ internal static class Tests
             Sorted(RepoOrder.UpdatesFirst, S(every: false, show: true)));
         Check("... and the ones whose release never came, not downloaded", "Behind|Cloned|Never|Alpha|Deleted",
             Sorted(RepoOrder.NotDownloadedFirst, S(every: false, show: true)));
+
+        // Download All (user's request): the repositories never downloaded whose row offers Download.
+        Repo neverChecked = new() { Path = "o/r", Name = "Unchecked" };
+        Repo failedCheck = new() { Path = "o/r", Name = "Failed", Error = "Not found" };
+        Repo neverRelease = Make(null, v1, null, null, own: false);
+        neverRelease.Name = "New";
+        Repo noReleases = Make(null, null, null, null);
+        noReleases.Name = "NoReleases";
+        List<Repo> firsts = [upToDate, neverChecked, failedCheck, neverRelease, noReleases, cloned, notCloned, clonedBehind, oldGone];
+        string Firsts(DownloadSettings settings) =>
+            string.Join("|", SourceSync.DownloadAllList(firsts, settings).Select(r => r.Name).Order(StringComparer.Ordinal));
+        Check("Download All: a release never downloaded, a clone never made (one with no releases too); not one never checked or failed, with no Download",
+            "Never|New|NoReleases", Firsts(S(every: false, show: false)));
+        Check("... the same as the rows that offer a first Download",
+            "Never|New|NoReleases",
+            string.Join("|", firsts.Where(r => !SourceSync.Downloaded(r, S(every: false, show: false))
+                    && (SourceSync.ReleaseDue(r, S(every: false, show: false)) || SourceSync.Pending(r, everyRepo: false)))
+                .Select(r => r.Name).Order(StringComparer.Ordinal)));
+        Check("... never what Update All has", 0,
+            SourceSync.DownloadAllList(firsts, S()).Intersect(SourceSync.UpdateAllList(firsts, S())).Count());
+        Check("... releases off: only the clones to make", "Never|NoReleases", Firsts(S(every: false, show: false, releases: false)));
+
+        static string Button((List<Repo> Repos, bool Downloads) all) =>
+            all.Repos.Count == 0 ? "greyed" : (all.Downloads ? "Download All: " : "Update All: ") + string.Join("|", all.Repos.Select(r => r.Name));
+        Check("the button: an update anywhere makes it Update All, with only the updates", "Update All: Behind",
+            Button(SourceSync.UpdateOrDownloadAll([neverRelease, clonedBehind, cloned], S(every: false, show: false))));
+        Check("... with no update, Download All", "Download All: New", Button(SourceSync.UpdateOrDownloadAll([neverRelease, cloned], S(every: false, show: false))));
+        Check("... with neither, greyed out", "greyed", Button(SourceSync.UpdateOrDownloadAll([upToDate, cloned, neverChecked], S(every: false, show: false))));
         Check("... not with releases off: they are not downloaded", "False|False",
             $"{SourceSync.ReleaseDue(gone, S(releases: false))}|{SourceSync.UpdateAllList([gone], S(releases: false)).Count > 0}");
         Repo goneSource = Make(v1, s1, "aaa1", "aaa1");
@@ -3155,6 +3183,10 @@ internal static class Tests
         repo.ShowSource = true;
         RepoStore.Save(repo);
         Check("... saved", "True|True", $"{RepoStore.Get(id)!.DownloadReleases}|{RepoStore.Get(id)!.ShowSource}");
+        Check("favorite: off by default", false, RepoStore.Get(id)!.Favorite);
+        repo.Favorite = true;
+        RepoStore.Save(repo);
+        Check("... saved", true, RepoStore.Get(id)!.Favorite);
         Check("no clone yet", null, RepoStore.Get(id)!.Source);
 
         var when = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
@@ -3196,9 +3228,14 @@ internal static class Tests
             .Replace("\"showSource\": true", "\"other4\": 1", StringComparison.Ordinal);
         Check("... a file from before them: off, the Files tab deciding", "False|False",
             $"{DataTransfer.Parse(older).Repos.Single().DownloadReleases}|{DataTransfer.Parse(older).Repos.Single().ShowSource}");
+        Check("favorite exported", true, json.Contains("\"favorite\": true", StringComparison.Ordinal));
+        Check("... imported back", true, DataTransfer.Parse(json).Repos.Single().Favorite);
+        Check("... a file from before it: off", false,
+            DataTransfer.Parse(json.Replace("\"favorite\": true", "\"other5\": 1", StringComparison.Ordinal)).Repos.Single().Favorite);
         RepoStore.Delete(id);
         DataTransfer.Import(DataTransfer.Parse(json));
         Repo? back = RepoStore.List().FirstOrDefault(r => r.Path == "full/source");
+        Check("... and the favorite saved by the import", true, back?.Favorite);
         Check("... and saved by the import, with its own setting", "True|True", $"{back?.FullSource}|{back?.IgnoreSource}");
         Check("... and its own releases settings", "True|True", $"{back?.DownloadReleases}|{back?.ShowSource}");
         RepoStore.Delete([.. RepoStore.List().Where(r => r.Path == "full/source").Select(r => r.Id)]);
@@ -4665,6 +4702,17 @@ internal static class Tests
                 ],
                 RepoOrder.IgnoredFirst).Select(r => r.Name)));
         Check("ignored on top: saved and read back", RepoOrder.IgnoredFirst, RepoSorting.Parse(RepoOrder.IgnoredFirst.ToString()));
+
+        // Favorites on Top: echo and alpha#7 ticked Favorite.
+        repos[2].Favorite = true;
+        repos[6].Favorite = true;
+        Check("favorites on top, by name, then the rest by name",
+            "alpha#7,echo#3,alpha#4,Bravo#2,Charlie#5,delta#1,foxtrot#6",
+            Names(RepoSorting.Sort(repos, RepoOrder.FavoritesFirst)));
+        Check("favorites on top: saved and read back", RepoOrder.FavoritesFirst, RepoSorting.Parse(RepoOrder.FavoritesFirst.ToString()));
+        Check("an order saved before Favorites came still reads the same", RepoOrder.UpdatesFirst, RepoSorting.Parse("UpdatesFirst"));
+        repos[2].Favorite = false;
+        repos[6].Favorite = false;
         repos[2].IgnoreOnRefresh = false;
         repos[4].IgnoreSource = false;
         repos[1].IgnoreOnRefresh = false;

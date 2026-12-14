@@ -13,6 +13,8 @@ folders of your own, and downloads the releases you pick.
   repositories and those of every folder below it.
 - **Search.** The box above the list (**Ctrl+F**) narrows it to the repositories whose name
   or `owner/repo` has every word typed, inside the selected folder, or everywhere under *All*.
+- **Favorites.** Tick *Favorite* in a repository's Edit window: a star follows its name in the
+  list, and **Sort by** → *Favorites on Top* lists the favorites first.
 - **Latest / Current at a glance.** Refresh checks every repository (or only the selected
   folder) and shows the newest version next to the one you have; while it checks, the button
   turns into **Stop**. Right-click → *Refresh* checks one repository the same way. Source code is marked **SOURCE**: a release with no files of its own, a
@@ -20,12 +22,14 @@ folders of your own, and downloads the releases you pick.
   checked shows a red ✕ with the reason.
 - **Download and Update.** You see a release's files before anything is downloaded and pick
   which ones; the next update pre-selects the same files. **Update All** walks through every
-  repository with a newer version, one at a time. With *Accept source code updates
-  automatically* ticked there (it stays ticked), once you click Update, the repositories whose
-  only update is their source code are updated without stopping; releases still wait for you
-  to pick their files. When the files of the version you have are
-  all deleted from the disk, Refresh notices: the row offers Download again, and Update All
-  lists it, marked *(deleted)*.
+  repository with a newer version, one at a time. When nothing has an update, the same button
+  is **Download All**, for the repositories never downloaded that offer Download: the same
+  window, with Download in place of Update, where Ignore simply skips one. With *Accept source
+  code updates automatically* ticked there (it stays ticked), once you click Update, the
+  repositories whose only update is their source code are updated without stopping; releases
+  still wait for you to pick their files. When the files of the version you have are all
+  deleted from the disk, Refresh notices: the row offers Download again, and Update All lists
+  it, marked *(deleted)*.
 - **Redownload.** Right-click → *Redownload* lists the files of the version you have again,
   so a wrong pick can be fixed: tick the right file, untick the wrong one and it is deleted.
   For a repository with the full source code, it also asks whether to download that again:

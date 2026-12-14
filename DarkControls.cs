@@ -25,6 +25,9 @@ internal static class Theme
     internal static readonly Color Amber = Color.FromArgb(240, 170, 60);
     internal static readonly Color AmberFill = Color.FromArgb(70, 50, 18);
     internal static readonly Color Success = Color.FromArgb(90, 190, 110);
+
+    /// <summary>The Favorite star after a row's name: gold, apart from the amber of the SOURCE tag.</summary>
+    internal static readonly Color Star = Color.FromArgb(245, 197, 66);
 }
 
 /// <summary>

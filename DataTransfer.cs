@@ -12,7 +12,7 @@ internal sealed record ExportedRepo(
     string Name, string Host, ApiType Type, string Path, string Folder,
     IReadOnlyList<string> Filter, bool KeepPrevious, int KeepVersions = 0, bool IgnoreOnRefresh = false,
     bool IgnorePrereleases = false, bool FullSource = false, bool IgnoreSource = false,
-    bool DownloadReleases = false, bool ShowSource = false);
+    bool DownloadReleases = false, bool ShowSource = false, bool Favorite = false);
 
 /// <summary>The content of an export file.</summary>
 /// <param name="Filters">
@@ -93,7 +93,7 @@ internal static class DataTransfer
             data.Repos.Add(new ExportedRepo(
                 repo.Name, site.Host, site.Type, repo.Path, repo.Folder, filter, repo.KeepPrevious, repo.KeepVersions,
                 repo.IgnoreOnRefresh, repo.IgnorePrereleases, repo.FullSource, repo.IgnoreSource,
-                repo.DownloadReleases, repo.ShowSource));
+                repo.DownloadReleases, repo.ShowSource, repo.Favorite));
 
             for (long? current = repo.FilterId; current is { } folderId && used.Add(folderId);)
             {
@@ -168,6 +168,7 @@ internal static class DataTransfer
                 json.WriteBoolean("ignoreSource", repo.IgnoreSource);
                 json.WriteBoolean("downloadReleases", repo.DownloadReleases);
                 json.WriteBoolean("showSource", repo.ShowSource);
+                json.WriteBoolean("favorite", repo.Favorite);
                 json.WriteEndObject();
             }
 
@@ -323,8 +324,11 @@ internal static class DataTransfer
         bool showSource = e.TryGetProperty("showSource", out JsonElement showSourceElement)
             && showSourceElement.ValueKind == JsonValueKind.True;
 
+        bool favorite = e.TryGetProperty("favorite", out JsonElement favoriteElement)
+            && favoriteElement.ValueKind == JsonValueKind.True;
+
         return new ExportedRepo(name, host, type, path, folder, filter, keep, versions, ignore, stableOnly, fullSource, ignoreSource,
-            releases, showSource);
+            releases, showSource, favorite);
     }
 
     /// <summary>Adds a folder and its parents to the file's list, each once, parents first.</summary>
@@ -592,7 +596,8 @@ internal static class DataTransfer
                 FullSource = entry.FullSource,
                 IgnoreSource = entry.IgnoreSource,
                 DownloadReleases = entry.DownloadReleases,
-                ShowSource = entry.ShowSource
+                ShowSource = entry.ShowSource,
+                Favorite = entry.Favorite
             };
 
             RepoStore.Save(repo, transaction);

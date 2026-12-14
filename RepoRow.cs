@@ -238,13 +238,26 @@ internal sealed class RepoRow : Control
         int nameHeight = LineHeight(NameFont);
         int smallHeight = LineHeight(SmallFont);
 
-        // ----- left: name, path, red X -----
+        // ----- left: name and its star, path and its X -----
 
         int left = PadLeft;
         int leftWidth = Math.Max(0, ColumnLeft(0) - ColumnGap - left);
         int top = (Height - (nameHeight + Scaled(3) + smallHeight)) / 2;
 
-        DrawLine(g, Repo.Name, NameFont, Theme.Text, new Rectangle(left, top, leftWidth, nameHeight));
+        // A favorite (Edit) has a star after its name, as the X follows the
+        // path: the name, not the repository's own, as the user asked. Room
+        // is kept for it when a long name is cut short.
+        int starSize = Scaled(StarSize);
+        int nameWidth = DrawLine(g, Repo.Name, NameFont, Theme.Text,
+            new Rectangle(left, top, Repo.Favorite ? Math.Max(0, leftWidth - starSize - Scaled(8)) : leftWidth, nameHeight));
+
+        if (Repo.Favorite)
+        {
+            // In the middle of the line: measured, that is the middle of the capitals too.
+            var star = new Rectangle(left + nameWidth + Scaled(6), top + ((nameHeight - starSize) / 2), starSize, starSize);
+            DrawStar(g, star);
+            _tipAreas.Add((Rectangle.Inflate(star, Scaled(4), Scaled(4)), "Favorite"));
+        }
 
         int pathTop = top + nameHeight + Scaled(3);
         int markSize = Scaled(9);
@@ -405,6 +418,35 @@ internal sealed class RepoRow : Control
 
     /// <summary>The last source code sync failed, and the repo still downloads its source.</summary>
     internal static bool SourceFailed(Repo repo) => RowMark.SourceFailed(repo, FullSourceForAll);
+
+    /// <summary>Side of the Favorite star, a little over the X's 9 to go with the larger name.</summary>
+    private const int StarSize = 13;
+
+    /// <summary>A five-pointed star, filled, its top point up.</summary>
+    private static void DrawStar(Graphics g, Rectangle area)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        float outer = area.Width / 2f;
+        float inner = outer * 0.45f;
+        // Its points reach R above the middle and 0.81 R below: lowered by half the difference, it fills the area evenly.
+        var center = new PointF(area.Left + outer, area.Top + (area.Height / 2f) + (outer * 0.095f));
+        var points = new PointF[10];
+
+        for (int i = 0; i < points.Length; i++)
+        {
+            double angle = (-Math.PI / 2) + (i * Math.PI / 5);
+            float radius = i % 2 == 0 ? outer : inner;
+            points[i] = new PointF(center.X + (radius * (float)Math.Cos(angle)), center.Y + (radius * (float)Math.Sin(angle)));
+        }
+
+        using (var fill = new SolidBrush(Theme.Star))
+        {
+            g.FillPolygon(fill, points);
+        }
+
+        g.SmoothingMode = SmoothingMode.None;
+    }
 
     /// <summary>The X after the path: red when the last check got no answer, grey when ignored on refresh.</summary>
     private static void DrawMark(Graphics g, Rectangle area, Color color)

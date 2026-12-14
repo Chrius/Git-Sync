@@ -5,6 +5,9 @@ internal enum RepoOrder
 {
     Name,
 
+    /// <summary>Repos ticked "Favorite" (Edit) first, then by name.</summary>
+    FavoritesFirst,
+
     /// <summary>
     /// Repos with nothing downloaded yet first, then by name. A clone counts
     /// when no release files are to come (<see cref="SourceSync.Downloaded"/>).
@@ -86,6 +89,7 @@ internal static class RepoSorting
     // only source code covered by an up-to-date clone (user's report).
     private static bool InFirstGroup(Repo repo, RepoOrder order, DownloadSettings settings) => order switch
     {
+        RepoOrder.FavoritesFirst => repo.Favorite,
         RepoOrder.NotDownloadedFirst => !SourceSync.Downloaded(repo, settings),
         RepoOrder.UpdatesFirst => SourceSync.HasUpdate(repo, settings),
         RepoOrder.SelectedFirst => repo.Selected is { } selected

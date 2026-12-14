@@ -131,6 +131,9 @@ internal static class Database
         // Current's files all deleted from the disk, as Refresh last found.
         EnsureColumn(connection, "Repos", "CurrentGone", "INTEGER NOT NULL DEFAULT 0");
 
+        // "Favorite" (Edit): a star beside the name, and "Favorites on Top".
+        EnsureColumn(connection, "Repos", "Favorite", "INTEGER NOT NULL DEFAULT 0");
+
         EnsureSites(connection);
     }
 

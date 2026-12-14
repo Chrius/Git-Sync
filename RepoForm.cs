@@ -31,6 +31,7 @@ internal sealed class RepoForm : Form
     private readonly CheckBox _customFolder;
     private readonly Button _chooseFolder;
     private readonly ComboBox _filter;
+    private readonly CheckBox _favorite;
     private readonly CheckBox _downloadReleases;
     private readonly CheckBox _showSource;
     private readonly CheckBox _keepPrevious;
@@ -123,12 +124,12 @@ internal sealed class RepoForm : Form
 
         Text = editing is null ? "Add Repository" : "Edit Repository";
         ShowIcon = false;
-        // The checkboxes from y 304, 26 apart, in the order the user asked;
-        // the gap from the last one to the buttons stays 48. "Ignore the
-        // source code on refresh" is one of them only while Settings > Files
-        // downloads every repository's source.
+        // The checkboxes from y 304, 26 apart, in the order the user asked,
+        // Favorite first; the gap from the last one to the buttons stays 48.
+        // "Ignore the source code on refresh" is one of them only while
+        // Settings > Files downloads every repository's source.
         bool sourceForAll = PreferenceStore.FullSource();
-        int lastCheckBox = sourceForAll ? 460 : 434;
+        int lastCheckBox = sourceForAll ? 486 : 460;
         ClientSize = new Size(480, lastCheckBox + 94);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -158,13 +159,13 @@ internal sealed class RepoForm : Form
 
         // On the Folder label's line, at the right: the field below then
         // holds a full path, chosen with the button beside it.
-        _customFolder = new CheckBox { Text = "Custom folder", AutoSize = true, TabIndex = 10 };
+        _customFolder = new CheckBox { Text = "Custom folder", AutoSize = true, TabIndex = 11 };
         // y 193: its text then sits on the same pixel rows as the "Folder" label (measured).
         _customFolder.Location = new Point(ClientSize.Width - Edge - _customFolder.PreferredSize.Width, 193);
         _customFolder.CheckedChanged += (_, _) => CustomFolderToggled();
         Controls.Add(_customFolder);
 
-        _chooseFolder = new Button { Text = "Choose…", TabIndex = 11, Visible = false };
+        _chooseFolder = new Button { Text = "Choose…", TabIndex = 12, Visible = false };
         // A button draws its border one pixel inside its bounds: one pixel
         // more above and below, and its edges meet the field's.
         _chooseFolder.SetBounds(ClientSize.Width - Edge - 84, 194 + LabelGap - 1, 84, DarkControls.FieldHeight + 2);
@@ -174,6 +175,18 @@ internal sealed class RepoForm : Form
             "Download this repository into a folder of your choice, anywhere, instead of its place in the download folder.");
         _filter = AddList("Filter", 246, 4);
 
+        // A star after its name in the list, and first with "Favorites on Top".
+        _favorite = new CheckBox
+        {
+            Text = "Favorite",
+            AutoSize = true,
+            Location = new Point(Edge, 304),
+            TabIndex = 5
+        };
+        _tips.SetToolTip(_favorite,
+            "Marks this repository with a star in the list. Sort by > Favorites on Top puts favorites first.");
+        Controls.Add(_favorite);
+
         // What a download brings: release files, their source archives, the
         // full source code. Each also in Settings > Files for every repository;
         // either place is enough.
@@ -181,8 +194,8 @@ internal sealed class RepoForm : Form
         {
             Text = "Download releases",
             AutoSize = true,
-            Location = new Point(Edge, 304),
-            TabIndex = 5
+            Location = new Point(Edge, _favorite.Top + 26),
+            TabIndex = 6
         };
         _tips.SetToolTip(_downloadReleases,
             "Downloads this repository's release files with Download / Update and Update All. "
@@ -194,7 +207,7 @@ internal sealed class RepoForm : Form
             Text = "Show source code with releases",
             AutoSize = true,
             Location = new Point(Edge, _downloadReleases.Top + 26),
-            TabIndex = 6
+            TabIndex = 7
         };
         _tips.SetToolTip(_showSource,
             "Lists the Source code (zip) and (tar.gz) of this repository's releases with their other files. "
@@ -208,7 +221,7 @@ internal sealed class RepoForm : Form
             Text = "Download the full source code with Git",
             AutoSize = true,
             Location = new Point(Edge, _showSource.Top + 26),
-            TabIndex = 7
+            TabIndex = 8
         };
         _fullSource.CheckedChanged += (_, _) =>
         {
@@ -228,13 +241,13 @@ internal sealed class RepoForm : Form
             Text = "Keep previous versions",
             AutoSize = true,
             Location = new Point(Edge, _fullSource.Top + 26),
-            TabIndex = 8
+            TabIndex = 9
         };
         _keepPrevious.CheckedChanged += (_, _) => ShowKeepVersions();
         Controls.Add(_keepPrevious);
 
         // How many versions, beside the checkbox and only while it is ticked.
-        (_keepFrame, _keepVersions) = DarkControls.CreateField(9);
+        (_keepFrame, _keepVersions) = DarkControls.CreateField(10);
         _keepVersions.MaxLength = 3;
         _keepVersions.Text = "0";
         _keepFrame.SetBounds(
@@ -259,7 +272,7 @@ internal sealed class RepoForm : Form
             Text = "Ignore releases on refresh",
             AutoSize = true,
             Location = new Point(Edge, _keepPrevious.Top + 26),
-            TabIndex = 12
+            TabIndex = 13
         };
         _tips.SetToolTip(_ignoreOnRefresh,
             "Refresh and the automatic check leave this repository's releases out. "
@@ -272,7 +285,7 @@ internal sealed class RepoForm : Form
             Text = "Ignore the source code on refresh",
             AutoSize = true,
             Location = new Point(Edge, _ignoreOnRefresh.Top + 26),
-            TabIndex = 13,
+            TabIndex = 14,
             Visible = sourceForAll
         };
         _tips.SetToolTip(_ignoreSource,
@@ -285,7 +298,7 @@ internal sealed class RepoForm : Form
             Text = "Ignore pre-releases",
             AutoSize = true,
             Location = new Point(Edge, lastCheckBox),
-            TabIndex = 14
+            TabIndex = 15
         };
         Controls.Add(_ignorePrereleases);
 
@@ -308,9 +321,9 @@ internal sealed class RepoForm : Form
             }
         };
 
-        _save = new Button { Text = "Save", Size = new Size(96, 30), TabIndex = 15 };
+        _save = new Button { Text = "Save", Size = new Size(96, 30), TabIndex = 16 };
         _save.Click += Save;
-        _cancel = new Button { Text = "Cancel", Size = new Size(96, 30), TabIndex = 16, DialogResult = DialogResult.Cancel };
+        _cancel = new Button { Text = "Cancel", Size = new Size(96, 30), TabIndex = 17, DialogResult = DialogResult.Cancel };
 
         int buttonsTop = ClientSize.Height - Edge - 30;
         _cancel.Location = new Point(ClientSize.Width - Edge - 96, buttonsTop);
@@ -345,6 +358,7 @@ internal sealed class RepoForm : Form
             _folder.Text = editing.Folder;
             _customFolder.Checked = DownloadPaths.IsCustomFolder(editing.Folder);
             SelectFilter(editing.FilterId);
+            _favorite.Checked = editing.Favorite;
             _keepPrevious.Checked = editing.KeepPrevious;
             _keepVersions.Text = editing.KeepVersions.ToString(System.Globalization.CultureInfo.InvariantCulture);
             _ignoreOnRefresh.Checked = editing.IgnoreOnRefresh;
@@ -872,6 +886,7 @@ internal sealed class RepoForm : Form
         repo.Path = path;
         repo.Folder = folder;
         repo.FilterId = filterId;
+        repo.Favorite = _favorite.Checked;
         repo.KeepPrevious = _keepPrevious.Checked;
         repo.KeepVersions = KeepVersions();
         bool prereleaseRuleChanged = _editing is not null && _editing.IgnorePrereleases != _ignorePrereleases.Checked;

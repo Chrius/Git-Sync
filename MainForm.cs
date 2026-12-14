@@ -38,6 +38,9 @@ internal sealed class MainForm : Form
     private static readonly (RepoOrder Order, string Text)[] Orders =
     [
         (RepoOrder.Name, "Name"),
+        // Second, right after Name, as the user asked; saved by name, so the
+        // order chosen before stays chosen.
+        (RepoOrder.FavoritesFirst, "Favorites on Top"),
         (RepoOrder.NotDownloadedFirst, "Not Downloaded on Top"),
         (RepoOrder.UpdatesFirst, "Updates on Top"),
         (RepoOrder.SelectedFirst, "Selected on Top"),
@@ -142,6 +145,10 @@ internal sealed class MainForm : Form
         _refresh = AddIconButton(footer, IconButton.RefreshIcon, "Refresh: check for new versions", 2, (_, _) => RefreshClicked());
         _updateAll = AddIconButton(footer, IconButton.UpdateAllIcon, "Update All", 3, (_, _) => OpenUpdateAll());
 
+        // Centered in the folder column (user's request), and kept there when
+        // the column is made wider or narrower by its divider.
+        footer.Resize += (_, _) => CenterFooterButtons(footer);
+
         // Fill first: with docking, whoever is added later sits closer to the edge.
         _split.Panel1.Controls.Add(treeBox);
         _split.Panel1.Controls.Add(footer);
@@ -214,11 +221,28 @@ internal sealed class MainForm : Form
     private IconButton AddIconButton(Panel footer, Image icon, string tip, int index, EventHandler click)
     {
         var button = new IconButton(icon) { BackColor = Theme.Surface };
-        button.Location = new Point(12 + (index * (button.Width + ButtonGap)), (FooterHeight - button.Height) / 2);
+        button.Location = new Point(FooterMargin + (index * (button.Width + ButtonGap)), (FooterHeight - button.Height) / 2);
         button.Click += click;
         _tips.SetToolTip(button, tip);
         footer.Controls.Add(button);
         return button;
+    }
+
+    /// <summary>The least room left of the buttons, when the column is too narrow to center them.</summary>
+    private const int FooterMargin = 12;
+
+    /// <summary>The four buttons as one group in the middle of the folder column, their gaps as they were.</summary>
+    private void CenterFooterButtons(Panel footer)
+    {
+        IconButton[] buttons = [_settings, _add, _refresh, _updateAll];
+        int group = buttons.Sum(b => b.Width) + ((buttons.Length - 1) * ButtonGap);
+        int left = Math.Max(FooterMargin, (footer.ClientSize.Width - group) / 2);
+
+        foreach (IconButton button in buttons)
+        {
+            button.Left = left;
+            left += button.Width + ButtonGap;
+        }
     }
 
     /// <summary>
@@ -531,22 +555,25 @@ internal sealed class MainForm : Form
     private Site? SiteOf(Repo repo) => _sites.FirstOrDefault(s => s.Id == repo.SiteId);
 
     /// <summary>
-    /// Repos Update All would go through: a newer release, files deleted from
-    /// the disk, or source code to bring for a repo already downloaded (see
-    /// <see cref="SourceSync.UpdateAllList"/>) — not the ones already downloading from their row.
+    /// What the bottom-left button goes through (<see cref="SourceSync.UpdateOrDownloadAll"/>):
+    /// the updates — a newer release, files deleted from the disk, or source
+    /// code to bring for a repo already downloaded — or, with none, the repos
+    /// never downloaded. Not the ones already downloading from their row.
     /// </summary>
-    private List<Repo> PendingUpdates() =>
-        [.. SourceSync.UpdateAllList(_repos, RepoRow.Settings).Where(r => !_downloads.ContainsKey(r.Id))];
+    private (List<Repo> Repos, bool Downloads) PendingAll() =>
+        SourceSync.UpdateOrDownloadAll([.. _repos.Where(r => !_downloads.ContainsKey(r.Id))], RepoRow.Settings);
 
+    /// <summary>Update All, Download All when there is nothing to update but something to download, or greyed out.</summary>
     private void UpdateAllButton()
     {
-        int count = PendingUpdates().Count;
-        _updateAll.Enabled = count > 0;
-        _tips.SetToolTip(_updateAll, count switch
+        (List<Repo> repos, bool downloads) = PendingAll();
+        string name = downloads ? "Download All" : "Update All";
+        _updateAll.Enabled = repos.Count > 0;
+        _tips.SetToolTip(_updateAll, repos.Count switch
         {
-            0 => "Update All: nothing to update",
-            1 => "Update All: 1 repository",
-            _ => $"Update All: {count} repositories"
+            0 => "Update All: nothing to update or download",
+            1 => $"{name}: 1 repository",
+            _ => $"{name}: {repos.Count} repositories"
         });
     }
 
@@ -1466,11 +1493,14 @@ internal sealed class MainForm : Form
         _list.RowOf(id)?.SetProgress(value);
     }
 
+    /// <summary>Update All, or Download All: the same window, for the list the button shows.</summary>
     private void OpenUpdateAll()
     {
+        (List<Repo> found, bool downloads) = PendingAll();
+
         // In name order, by the same rule as the list (articles ignored);
         // the database's own ORDER BY knows nothing about "The".
-        List<Repo> pending = RepoSorting.Sort(PendingUpdates(), RepoOrder.Name);
+        List<Repo> pending = RepoSorting.Sort(found, RepoOrder.Name);
 
         if (pending.Count == 0)
         {
@@ -1493,7 +1523,7 @@ internal sealed class MainForm : Form
             withSource = false;
 
             // Going on without Git: the ones with only source code to bring have nothing left.
-            pending = [.. pending.Where(r => SourceSync.ReleaseUpdate(r, RepoRow.Settings))];
+            pending = [.. pending.Where(r => SourceSync.ReleaseDue(r, RepoRow.Settings))];
 
             if (pending.Count == 0)
             {
@@ -1501,7 +1531,7 @@ internal sealed class MainForm : Form
             }
         }
 
-        using (var window = new UpdateAllForm(pending, _sites, _filters, withSource))
+        using (var window = new UpdateAllForm(pending, _sites, _filters, withSource, downloads))
         {
             window.ShowDialog(this);
         }

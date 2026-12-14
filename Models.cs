@@ -106,6 +106,12 @@ internal sealed class Repo
     public bool ShowSource { get; set; }
 
     /// <summary>
+    /// "Favorite" (Edit), off until ticked: a star after the name in the list,
+    /// and first with "Favorites on Top".
+    /// </summary>
+    public bool Favorite { get; set; }
+
+    /// <summary>
     /// "Ignore pre-releases": Latest is the newest stable release only, never
     /// a pre-release (not even when the repo has nothing else), and the
     /// right-click menu leaves pre-releases out.

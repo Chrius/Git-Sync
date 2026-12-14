@@ -10,6 +10,11 @@ namespace GitSync;
 /// files and clicks Update, or clicks Ignore to skip it this time (it comes
 /// back on the next Update All).
 ///
+/// The same window is Download All (user's request): with no update left,
+/// the repos never downloaded, one at a time in the same way. Its only
+/// difference is Ignore, which asks nothing: the repo is downloaded some
+/// other time anyway, so there is no version to stay on.
+///
 /// Update does not wait for the download: the files join a queue that
 /// downloads them one repo at a time (see <see cref="DownloadQueue{T}"/>), and
 /// the window moves on to the next repo at once. Big releases took minutes
@@ -26,8 +31,13 @@ internal sealed class UpdateAllForm : Form
         public Repo Repo { get; } = repo;
         public Site? Site { get; } = site;
 
-        /// <summary>Its release is as it should be: only the source code has something to bring (no files to choose).</summary>
-        public bool SourceOnly { get; } = !SourceSync.ReleaseUpdate(repo, RepoRow.Settings);
+        /// <summary>
+        /// No release to download — it is as it should be, or covered by the
+        /// full source code: only the source code has something to bring (no
+        /// files to choose). For an update the same as no release update; for
+        /// Download All it must be the release due, whose status is Download.
+        /// </summary>
+        public bool SourceOnly { get; } = !SourceSync.ReleaseDue(repo, RepoRow.Settings);
         public Step Step { get; set; } = Step.Pending;
 
         /// <summary>Why it failed, or the warnings of a download that worked (old files in use).</summary>
@@ -70,15 +80,21 @@ internal sealed class UpdateAllForm : Form
     /// <summary>Whether a repo's full source code follows its update; off when Git is missing and the user went on without it.</summary>
     private readonly bool _withSource;
 
-    internal UpdateAllForm(IReadOnlyList<Repo> repos, IReadOnlyList<Site> sites, IReadOnlyList<FilterFolder> filters, bool withSource = true)
+    /// <summary>Download All: the repos were never downloaded (see <see cref="SourceSync.DownloadAllList"/>).</summary>
+    private readonly bool _firstDownloads;
+
+    /// <param name="firstDownloads">Download All rather than Update All.</param>
+    internal UpdateAllForm(
+        IReadOnlyList<Repo> repos, IReadOnlyList<Site> sites, IReadOnlyList<FilterFolder> filters, bool withSource = true, bool firstDownloads = false)
     {
         _filters = filters;
         _withSource = withSource;
+        _firstDownloads = firstDownloads;
         _items = [.. repos.Select(r => new Item(r, sites.FirstOrDefault(s => s.Id == r.SiteId)))];
         _downloads = new DownloadQueue<Item>(DownloadAsync);
         _downloads.Drained += (_, _) => OnDownloadsDone();
 
-        Text = "Update All";
+        Text = firstDownloads ? "Download All" : "Update All";
         ShowIcon = false;
         ClientSize = new Size(620, 594);
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -93,10 +109,12 @@ internal sealed class UpdateAllForm : Form
         int width = ClientSize.Width - (2 * Edge);
 
         Controls.Add(DarkControls.CreateLabel(
-            // "A new version" is not what a repo with only source code to bring has.
-            _items.Any(i => i.SourceOnly || i.Repo.CurrentGone)
-                ? _items.Count == 1 ? "1 repository has updates:" : $"{_items.Count} repositories have updates:"
-                : _items.Count == 1 ? "1 repository has a new version:" : $"{_items.Count} repositories have a new version:",
+            firstDownloads
+                ? _items.Count == 1 ? "1 repository to download:" : $"{_items.Count} repositories to download:"
+                // "A new version" is not what a repo with only source code to bring has.
+                : _items.Any(i => i.SourceOnly || i.Repo.CurrentGone)
+                    ? _items.Count == 1 ? "1 repository has updates:" : $"{_items.Count} repositories have updates:"
+                    : _items.Count == 1 ? "1 repository has a new version:" : $"{_items.Count} repositories have a new version:",
             Edge, 12));
 
         var queueFrame = new Panel
@@ -178,7 +196,8 @@ internal sealed class UpdateAllForm : Form
         _ignore.Location = new Point(_close.Left - 8 - 96, buttonsTop);
         _ignore.Click += async (_, _) => await IgnoreAsync();
 
-        _update = FlatButton.Accent("Update");
+        // Download in Download All (user's request): nothing there is being updated.
+        _update = FlatButton.Accent(firstDownloads ? "Download" : "Update");
         _update.Size = new Size(96, 30);
         _update.Enabled = false;
         _update.Location = new Point(_ignore.Left - 8 - 96, buttonsTop);
@@ -198,7 +217,7 @@ internal sealed class UpdateAllForm : Form
             PreferenceStore.SetAutoAcceptSource(_autoSource.Checked);
         };
         _tips.SetToolTip(_autoSource,
-            "After you click Update once with this ticked, repositories whose only update is their source code "
+            $"After you click {_update.Text} once with this ticked, repositories whose only update is their source code "
           + "are updated without stopping. Releases still stop for you to choose their files.");
         Controls.Add(_autoSource);
 
@@ -378,8 +397,9 @@ internal sealed class UpdateAllForm : Form
         // stay on the version on disk: pinned there, it is not offered as an
         // update again; otherwise it is only skipped this time. Not for the
         // source code alone: there is no version to stay on, nor for one whose
-        // files were deleted from the disk.
-        if (!item.SourceOnly && !item.Repo.CurrentGone && item.Repo.Current is { } current)
+        // files were deleted from the disk, nor in Download All, as the user
+        // asked: a repo never downloaded has no version to stay on.
+        if (!_firstDownloads && !item.SourceOnly && !item.Repo.CurrentGone && item.Repo.Current is { } current)
         {
             DialogResult answer = DarkMessageBox.Show(this,
                 $"Stay on {current.DisplayTag} for \"{item.Repo.Name}\"?\n\n"
@@ -535,7 +555,7 @@ internal sealed class UpdateAllForm : Form
         if (_downloading is { Progress: var progress } item)
         {
             _status.Text = progress?.Source == true
-                ? $"Updating the source code of {item.Repo.Name}: {Amount(progress)}{more}"
+                ? $"{(_firstDownloads ? "Downloading" : "Updating")} the source code of {item.Repo.Name}: {Amount(progress)}{more}"
                 : $"Downloading {item.Repo.Name}: {Amount(progress)}{more}";
             _progress.Value = progress?.Fraction ?? 0;
         }
@@ -585,6 +605,11 @@ internal sealed class UpdateAllForm : Form
         _tips.SetToolTip(_queue, text);
     }
 
+    /// <summary>What a repo that went through has become: "updated", or "downloaded" in Download All.</summary>
+    private string Done => _firstDownloads ? "downloaded" : "updated";
+
+    private static string Capitalized(string word) => char.ToUpperInvariant(word[0]) + word[1..];
+
     private void Finish()
     {
         int updated = _items.Count(i => i.Step == Step.Updated);
@@ -592,7 +617,7 @@ internal sealed class UpdateAllForm : Form
         int kept = _items.Count(i => i.Step == Step.Kept);
         List<Item> failed = [.. _items.Where(i => i.Step == Step.Failed)];
 
-        _title.Text = $"Done: {updated} updated, " + (kept > 0 ? $"{kept} kept on their version, " : string.Empty)
+        _title.Text = $"Done: {updated} {Done}, " + (kept > 0 ? $"{kept} kept on their version, " : string.Empty)
                     + $"{ignored} ignored, {failed.Count} failed.";
 
         // The failures collected in one place: the problem line only kept the last one.
@@ -645,8 +670,8 @@ internal sealed class UpdateAllForm : Form
             Step.Waiting => ("Waiting", Theme.Text),
             Step.Downloading => ((item.Progress?.Source == true ? "Source code " : "Downloading ") + Amount(item.Progress), Theme.AccentHover),
             // Old files that could not be deleted: the line's tooltip says which.
-            Step.Updated when item.Problem.Length > 0 => ("Updated", Theme.Amber),
-            Step.Updated => ("Updated", Theme.Success),
+            Step.Updated when item.Problem.Length > 0 => (Capitalized(Done), Theme.Amber),
+            Step.Updated => (Capitalized(Done), Theme.Success),
             Step.Ignored => ("Ignored", Theme.DimText),
             Step.Kept => ("Kept current", Theme.DimText),
             Step.Failed => ("Failed", Theme.Error),

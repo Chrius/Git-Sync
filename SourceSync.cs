@@ -166,6 +166,33 @@ internal static partial class SourceSync
         [.. repos.Where(r => HasUpdate(r, settings))];
 
     /// <summary>
+    /// What Download All goes through: the repositories with nothing
+    /// downloaded yet whose row offers Download — a release to download, or
+    /// the full source code to clone. One that could not be checked shows no
+    /// Download and is left out, as the user asked.
+    /// </summary>
+    internal static List<Repo> DownloadAllList(IEnumerable<Repo> repos, DownloadSettings settings) =>
+        [.. repos.Where(r => FirstDownload(r, settings))];
+
+    /// <summary>The row's button is there (<see cref="ReleaseDue"/> or the source code pending), for a repository with nothing downloaded.</summary>
+    internal static bool FirstDownload(Repo repo, DownloadSettings settings) =>
+        !Downloaded(repo, settings) && (ReleaseDue(repo, settings) || Pending(repo, settings.FullSource));
+
+    /// <summary>
+    /// The bottom-left button's list, in the user's order: the updates
+    /// whenever there are any (Update All, only the updates, as before); else
+    /// the repositories never downloaded (Download All); empty when neither,
+    /// and the button is greyed out. An update found by any refresh turns
+    /// it back into Update All.
+    /// </summary>
+    /// <returns>The repositories, and whether they are downloads rather than updates.</returns>
+    internal static (List<Repo> Repos, bool Downloads) UpdateOrDownloadAll(IReadOnlyCollection<Repo> repos, DownloadSettings settings)
+    {
+        List<Repo> updates = UpdateAllList(repos, settings);
+        return updates.Count > 0 ? (updates, false) : (DownloadAllList(repos, settings), true);
+    }
+
+    /// <summary>
     /// One repository of <see cref="UpdateAllList"/>: what its row's button
     /// updates. "Updates on Top" goes by it too, so the repositories it puts
     /// first are the ones with something to update — a version only source
