@@ -1412,6 +1412,13 @@ internal static class Tests
         Check("remembered when ticked", true, PreferenceStore.AutoAcceptSource());
         PreferenceStore.SetAutoAcceptSource(false);
         Check("and when unticked", false, PreferenceStore.AutoAcceptSource());
+
+        // "Follow the current download": remembered too, as the user asked, but on until unticked.
+        Check("follow the download: on in a new database", "True|", $"{PreferenceStore.FollowDownload()}|{PreferenceStore.Get("FollowDownload")}");
+        PreferenceStore.SetFollowDownload(false);
+        Check("... remembered when unticked", false, PreferenceStore.FollowDownload());
+        PreferenceStore.SetFollowDownload(true);
+        Check("... and when ticked again", true, PreferenceStore.FollowDownload());
     }
 
     private static void TestGoneFiles()

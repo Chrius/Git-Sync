@@ -70,6 +70,16 @@ internal static class PreferenceStore
 
     internal static void SetAutoAcceptSource(bool on) => Set(AutoSourceKey, on ? "1" : "0");
 
+    private const string FollowKey = "FollowDownload";
+
+    /// <summary>
+    /// Update All's and Download All's "Follow the current download",
+    /// remembered as the user asked. On until it is unticked: only "0" turns it off.
+    /// </summary>
+    internal static bool FollowDownload() => Get(FollowKey) != "0";
+
+    internal static void SetFollowDownload(bool on) => Set(FollowKey, on ? "1" : "0");
+
     private const string IgnoredFilesKey = "IgnoredFiles";
 
     /// <summary>The Files tab's patterns of file names to hide, one per line (see <see cref="FileFilters"/>).</summary>

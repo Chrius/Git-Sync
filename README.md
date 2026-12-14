@@ -25,9 +25,11 @@ folders of your own, and downloads the releases you pick.
   repository with a newer version, one at a time. When nothing has an update, the same button
   is **Download All**, for the repositories never downloaded that offer Download: the same
   window, with Download in place of Update, where Ignore simply skips one. With *Accept source
-  code updates automatically* ticked there (it stays ticked), once you click Update, the
-  repositories whose only update is their source code are updated without stopping; releases
-  still wait for you to pick their files. When the files of the version you have are all
+  code updates automatically* ticked in Update All (it stays ticked), once you click Update,
+  the repositories whose only update is their source code are updated without stopping;
+  releases still wait for you to pick their files. Once every repository has been gone through,
+  *Follow the current download* (top right, remembered) keeps the one downloading lit and in
+  view in the list while the rest download. When the files of the version you have are all
   deleted from the disk, Refresh notices: the row offers Download again, and Update All lists
   it, marked *(deleted)*.
 - **Redownload.** Right-click → *Redownload* lists the files of the version you have again,

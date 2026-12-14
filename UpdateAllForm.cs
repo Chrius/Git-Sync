@@ -64,7 +64,8 @@ internal sealed class UpdateAllForm : Form
     private readonly Button _ignore;
     private readonly Button _close;
     private readonly CheckBox _autoSource;
-    private readonly AutoSourceUpdates _auto = new(PreferenceStore.AutoAcceptSource());
+    private readonly CheckBox _follow;
+    private readonly AutoSourceUpdates _auto;
     private readonly ToolTip _tips = new();
     private readonly CancellationTokenSource _cancel = new();
     private readonly DownloadQueue<Item> _downloads;
@@ -90,6 +91,11 @@ internal sealed class UpdateAllForm : Form
         _filters = filters;
         _withSource = withSource;
         _firstDownloads = firstDownloads;
+
+        // "Accept source code updates automatically" is for updates only: in
+        // Download All its box is hidden and off (user's request), whatever
+        // was saved, which stays as it is for the next Update All.
+        _auto = new AutoSourceUpdates(!firstDownloads && PreferenceStore.AutoAcceptSource());
         _items = [.. repos.Select(r => new Item(r, sites.FirstOrDefault(s => s.Id == r.SiteId)))];
         _downloads = new DownloadQueue<Item>(DownloadAsync);
         _downloads.Drained += (_, _) => OnDownloadsDone();
@@ -116,6 +122,23 @@ internal sealed class UpdateAllForm : Form
                     ? _items.Count == 1 ? "1 repository has updates:" : $"{_items.Count} repositories have updates:"
                     : _items.Count == 1 ? "1 repository has a new version:" : $"{_items.Count} repositories have a new version:",
             Edge, 12));
+
+        // On the same line, at the right, once every repo has been gone
+        // through and their downloads go on (user's request): the list then
+        // shows the one downloading, row after row. Before that, the current
+        // line is the repo being chosen. Remembered, as the user asked.
+        _follow = new CheckBox
+        {
+            Text = "Follow the current download", AutoSize = true, Checked = PreferenceStore.FollowDownload(), Visible = false
+        };
+        _follow.Location = new Point(ClientSize.Width - Edge - _follow.PreferredSize.Width, FollowTop);
+        _follow.CheckedChanged += (_, _) =>
+        {
+            PreferenceStore.SetFollowDownload(_follow.Checked);
+            FollowDownload();
+        };
+        _tips.SetToolTip(_follow, "Keeps the repository downloading now highlighted in the list above, scrolled into view.");
+        Controls.Add(_follow);
 
         var queueFrame = new Panel
         {
@@ -209,7 +232,10 @@ internal sealed class UpdateAllForm : Form
 
         // Bottom left, level with the buttons. Saved at once: one setting for
         // every repository, kept for the next Update All.
-        _autoSource = new CheckBox { Text = "Accept source code updates automatically", AutoSize = true, Checked = _auto.Ticked };
+        _autoSource = new CheckBox
+        {
+            Text = "Accept source code updates automatically", AutoSize = true, Checked = _auto.Ticked, Visible = !firstDownloads
+        };
         _autoSource.Location = new Point(Edge, buttonsTop + ((30 - _autoSource.PreferredSize.Height) / 2));
         _autoSource.CheckedChanged += (_, _) =>
         {
@@ -434,6 +460,7 @@ internal sealed class UpdateAllForm : Form
         item.Step = Step.Downloading;
         item.Progress = new DownloadProgress(0, 0);
         _downloading = item;
+        FollowDownload();
         ShowDownloadStatus();
 
         // Reports arrive late through the message queue; the last one must not
@@ -534,6 +561,35 @@ internal sealed class UpdateAllForm : Form
     {
         _title.Text = "Every repository has been gone through.";
         _files.SetMessage("The chosen files are still downloading.\nThe summary appears here when they are done.");
+        _follow.Visible = true;
+        FollowDownload();
+    }
+
+    /// <summary>The checkbox's line: one pixel above the label beside it puts both texts on the same pixel rows (measured).</summary>
+    private const int FollowTop = 11;
+
+    /// <summary>Every repo gone through, with "Follow the current download" ticked: the list shows the one downloading.</summary>
+    private bool Following => _follow.Visible && _follow.Checked && _index >= _items.Count;
+
+    /// <summary>The line of the list that is lit: the repo being chosen, or, once all are, the one downloading when followed.</summary>
+    private int CurrentLine => _index < _items.Count ? _index
+        : Following && _downloading is { } item ? _items.IndexOf(item)
+        : -1;
+
+    /// <summary>Scrolls the list to the repo downloading now, with the one before it for context, as while choosing.</summary>
+    private void FollowDownload()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (Following && CurrentLine is var line and >= 0)
+        {
+            _queue.TopIndex = Math.Max(0, line - 1);
+        }
+
+        _queue.Invalidate();
     }
 
     /// <summary>The progress line and bar follow the download running now.</summary>
@@ -612,6 +668,9 @@ internal sealed class UpdateAllForm : Form
 
     private void Finish()
     {
+        // Nothing downloads any more: nothing to follow.
+        _follow.Visible = false;
+
         int updated = _items.Count(i => i.Step == Step.Updated);
         int ignored = _items.Count(i => i.Step == Step.Ignored);
         int kept = _items.Count(i => i.Step == Step.Kept);
@@ -640,7 +699,7 @@ internal sealed class UpdateAllForm : Form
         }
 
         Item item = _items[e.Index];
-        bool current = e.Index == _index;
+        bool current = e.Index == CurrentLine;
 
         using (var back = new SolidBrush(current ? Theme.Selection : Theme.Field))
         {
