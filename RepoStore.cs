@@ -19,7 +19,8 @@ internal static class RepoStore
         SelectedTag, SelectedDate, SelectedKind,
         CurrentFiles, Error, CheckedAt, KeepPrevious, KeepVersions, IgnoreOnRefresh, IgnorePrereleases,
         FullSource, SourceCommit, SourceDate, SourceBranch, SourceError, SourceLatest, IgnoreSource, SourceLeftOut,
-        SourceUnpinned, DownloadReleases, ShowSource, CurrentGone, Favorite
+        SourceUnpinned, DownloadReleases, ShowSource, CurrentGone, Favorite,
+        StayedTag, StayedDate, StayedKind
         """;
 
     internal static List<Repo> List()
@@ -77,7 +78,8 @@ internal static class RepoStore
         DownloadReleases = reader.GetInt64(31) != 0,
         ShowSource = reader.GetInt64(32) != 0,
         CurrentGone = reader.GetInt64(33) != 0,
-        Favorite = reader.GetInt64(34) != 0
+        Favorite = reader.GetInt64(34) != 0,
+        StayedOver = ReadVersion(reader, 35)
     };
 
     /// <summary>Tag, date and kind live in three consecutive columns.</summary>
@@ -243,16 +245,39 @@ internal static class RepoStore
     }
 
     /// <summary>Pins a version, or goes back to following Latest with null.</summary>
+    /// <remarks>
+    /// The Latest known now is noted with it: it is the release the user
+    /// chose not to have, so only a newer one is offered.
+    /// </remarks>
     internal static void SetSelected(long id, VersionRef? selected)
     {
         using SqliteConnection connection = Database.Open();
         using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
-            UPDATE Repos SET SelectedTag = $selectedTag, SelectedDate = $selectedDate, SelectedKind = $selectedKind
+            UPDATE Repos SET SelectedTag = $selectedTag, SelectedDate = $selectedDate, SelectedKind = $selectedKind,
+                             StayedTag = CASE WHEN $selectedTag IS NULL THEN NULL ELSE LatestTag END,
+                             StayedDate = CASE WHEN $selectedTag IS NULL THEN NULL ELSE LatestDate END,
+                             StayedKind = CASE WHEN $selectedTag IS NULL THEN 0 ELSE LatestKind END
              WHERE Id = $id
             """;
         command.Parameters.AddWithValue("$id", id);
         AddVersion(command, "selected", selected);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Puts both back as they were: Back in Update All undoing "Stay on".</summary>
+    internal static void RestoreSelected(long id, VersionRef? selected, VersionRef? stayedOver)
+    {
+        using SqliteConnection connection = Database.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE Repos SET SelectedTag = $selectedTag, SelectedDate = $selectedDate, SelectedKind = $selectedKind,
+                             StayedTag = $stayedTag, StayedDate = $stayedDate, StayedKind = $stayedKind
+             WHERE Id = $id
+            """;
+        command.Parameters.AddWithValue("$id", id);
+        AddVersion(command, "selected", selected);
+        AddVersion(command, "stayed", stayedOver);
         command.ExecuteNonQuery();
     }
 
@@ -513,6 +538,7 @@ internal static class RepoStore
         command.CommandText = """
             UPDATE Repos SET LatestTag = NULL, LatestDate = NULL, LatestKind = 0,
                              SelectedTag = NULL, SelectedDate = NULL, SelectedKind = 0,
+                             StayedTag = NULL, StayedDate = NULL, StayedKind = 0,
                              Error = '', CheckedAt = NULL
              WHERE Id = $id
             """;

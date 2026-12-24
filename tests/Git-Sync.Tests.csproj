@@ -50,6 +50,7 @@
     <Compile Include="..\RepoSearch.cs" />
     <Compile Include="..\PreferenceStore.cs" />
     <Compile Include="..\AutoSourceUpdates.cs" />
+    <Compile Include="..\UpdateWalk.cs" />
     <Compile Include="..\FileFilters.cs" />
     <Compile Include="..\RateLimits.cs" />
     <Compile Include="..\SiteDetection.cs" />

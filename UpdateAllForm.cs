@@ -23,12 +23,11 @@ namespace GitSync;
 /// </summary>
 internal sealed class UpdateAllForm : Form
 {
-    /// <param name="Kept">Ignored, and kept on the version on disk for good: pinned there.</param>
-    private enum Step { Pending, Choosing, Waiting, Downloading, Updated, Ignored, Kept, Failed }
-
-    private sealed class Item(Repo repo, Site? site)
+    private sealed class Item(Repo repo, Site? site) : IUpdateItem
     {
-        public Repo Repo { get; } = repo;
+        private readonly Repo _asListed = repo;
+
+        public Repo Repo { get; private set; } = repo;
         public Site? Site { get; } = site;
 
         /// <summary>
@@ -37,8 +36,44 @@ internal sealed class UpdateAllForm : Form
         /// files to choose). For an update the same as no release update; for
         /// Download All it must be the release due, whose status is Download.
         /// </summary>
-        public bool SourceOnly { get; } = !SourceSync.ReleaseDue(repo, RepoRow.Settings);
-        public Step Step { get; set; } = Step.Pending;
+        public bool SourceOnly { get; private set; } = !SourceSync.ReleaseDue(repo, RepoRow.Settings);
+
+        /// <summary>"Stay on" was answered with Yes in this window.</summary>
+        public bool Stayed { get; private set; }
+
+        /// <summary>
+        /// Stays on the version on disk. Its new source code, when there is
+        /// some, is still offered, as the user asked: the item goes on as one
+        /// with only that to bring.
+        /// </summary>
+        /// <returns>Whether there is source code left to offer.</returns>
+        public bool Stay(VersionRef current, bool withSource)
+        {
+            RepoStore.SetSelected(_asListed.Id, current);
+            Stayed = true;
+            Repo = RepoStore.Get(_asListed.Id) ?? _asListed;
+            SourceOnly = withSource && SourceSync.Pending(Repo, RepoRow.FullSourceForAll);
+            return SourceOnly;
+        }
+
+        /// <summary>Back: what to do with it is open again, its Selected version as it was.</summary>
+        public void Unstay()
+        {
+            if (Stayed)
+            {
+                RepoStore.RestoreSelected(_asListed.Id, _asListed.Selected, _asListed.StayedOver);
+                Stayed = false;
+                Repo = _asListed;
+                SourceOnly = !SourceSync.ReleaseDue(Repo, RepoRow.Settings);
+            }
+        }
+        public UpdateStep Step { get; set; } = UpdateStep.Pending;
+
+        /// <summary>Its turn in the queue has come: Back no longer returns to it.</summary>
+        public bool Started { get; set; }
+
+        /// <summary>Taken by "Accept source code updates automatically", without stopping at it.</summary>
+        public bool Auto { get; set; }
 
         /// <summary>Why it failed, or the warnings of a download that worked (old files in use).</summary>
         public string Problem { get; set; } = string.Empty;
@@ -46,6 +81,11 @@ internal sealed class UpdateAllForm : Form
         // What Update chose, kept for when its turn in the queue comes.
         public Release? Release { get; set; }
         public List<ReleaseFile> Chosen { get; set; } = [];
+
+        // How its file list was left, for Back: the files ticked (null when
+        // it was never shown) and whether Show All Files was on.
+        public HashSet<string>? Ticks { get; set; }
+        public bool ShowAll { get; set; }
 
         public DownloadProgress? Progress { get; set; }
     }
@@ -60,6 +100,7 @@ internal sealed class UpdateAllForm : Form
     private readonly ProgressStrip _progress;
     private readonly Label _status;
     private readonly Label _problem;
+    private readonly Button _back;
     private readonly FlatButton _update;
     private readonly Button _ignore;
     private readonly Button _close;
@@ -74,6 +115,15 @@ internal sealed class UpdateAllForm : Form
     private Release? _release;
     private Item? _downloading;
     private int _tipIndex = -1;
+
+    /// <summary>The repo the red (or amber) line is about.</summary>
+    private Item? _problemItem;
+
+    /// <summary>
+    /// Counts the repos shown: with Back, the user can leave one while its
+    /// files are still loading, and the answer must not land on another's.
+    /// </summary>
+    private int _shown;
 
     /// <summary>True when at least one repo was updated, so the main list reloads.</summary>
     internal bool AnyUpdated { get; private set; }
@@ -102,7 +152,8 @@ internal sealed class UpdateAllForm : Form
 
         Text = firstDownloads ? "Download All" : "Update All";
         ShowIcon = false;
-        ClientSize = new Size(620, 594);
+        // Wide enough for the checkbox and the four buttons on one line.
+        ClientSize = new Size(724, 594);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -230,6 +281,11 @@ internal sealed class UpdateAllForm : Form
             await UpdateAsync();
         };
 
+        // To the repo before, to choose its files again (user's request).
+        _back = new Button { Text = "Back", Size = new Size(96, 30), Enabled = false };
+        _back.Location = new Point(_update.Left - 8 - 96, buttonsTop);
+        _back.Click += async (_, _) => await BackAsync();
+
         // Bottom left, level with the buttons. Saved at once: one setting for
         // every repository, kept for the next Update All.
         _autoSource = new CheckBox
@@ -247,6 +303,7 @@ internal sealed class UpdateAllForm : Form
           + "are updated without stopping. Releases still stop for you to choose their files.");
         Controls.Add(_autoSource);
 
+        Controls.Add(_back);
         Controls.Add(_update);
         Controls.Add(_ignore);
         Controls.Add(_close);
@@ -259,7 +316,7 @@ internal sealed class UpdateAllForm : Form
     protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        await ShowItemAsync(0);
+        await MoveOnAsync();
     }
 
     private static string Describe(VersionRef? version) => version is null ? "—" : version.DisplayTag;
@@ -275,16 +332,74 @@ internal sealed class UpdateAllForm : Form
         return repo.Source is { } source ? $"source code  {source.Short}  →  {latest}" : $"source code  not downloaded  →  {latest}";
     }
 
-    private async Task ShowItemAsync(int index)
+    /// <summary>To the next repo not gone through yet; after Back, the ones already settled are passed over.</summary>
+    private async Task MoveOnAsync()
     {
+        int index = UpdateWalk.Next(_items, _index);
+
         // "Accept source code updates automatically", once started: source
         // code updates join the queue without stopping, up to the next release.
         while (index < _items.Count && _auto.Takes(_items[index].SourceOnly, _items[index].Site is not null))
         {
+            _items[index].Auto = true;
             Queue(_items[index], null, []);
-            index++;
+            index = UpdateWalk.Next(_items, index);
         }
 
+        await ShowItemAsync(index);
+    }
+
+    /// <summary>
+    /// Back: the last repo the user stopped at is shown again as it was left,
+    /// to fix a wrong choice, and this one waits for its turn once more. Only
+    /// while that repo's download has not started (<see cref="UpdateWalk.Previous"/>).
+    /// </summary>
+    private async Task BackAsync()
+    {
+        int previous = UpdateWalk.Previous(_items, _index);
+
+        if (previous < 0)
+        {
+            return;
+        }
+
+        Item item = _items[previous];
+
+        if (item.Step == UpdateStep.Waiting && !_downloads.Remove(item))
+        {
+            return;
+        }
+
+        item.Unstay();
+
+        Item left = _items[_index];
+        Remember(left, _files.TickedNames);
+        left.Step = UpdateStep.Pending;
+        left.Problem = string.Empty;
+
+        _files.ClearFilter();
+        ShowDownloadStatus();
+        await ShowItemAsync(previous);
+    }
+
+    /// <summary>Keeps a repo's release and ticks, for when Back or Update comes to it again.</summary>
+    private void Remember(Item item, HashSet<string> ticks)
+    {
+        if (_release is null)
+        {
+            return;
+        }
+
+        item.Release = _release;
+        item.Ticks = ticks;
+        item.ShowAll = _files.ShowingAll;
+    }
+
+    private void UpdateBackButton() => _back.Enabled = UpdateWalk.Previous(_items, _index) >= 0;
+
+    private async Task ShowItemAsync(int index)
+    {
+        int shown = ++_shown;
         _index = index;
         _release = null;
         _update.Enabled = false;
@@ -293,6 +408,9 @@ internal sealed class UpdateAllForm : Form
 
         if (index >= _items.Count)
         {
+            // Every repo has been gone through: nothing to go back to, as the user asked.
+            UpdateBackButton();
+
             if (_downloads.Remaining > 0)
             {
                 ShowWaiting();
@@ -306,7 +424,15 @@ internal sealed class UpdateAllForm : Form
         }
 
         Item item = _items[index];
-        item.Step = Step.Choosing;
+        item.Step = UpdateStep.Choosing;
+        item.Problem = string.Empty;
+
+        if (_problemItem == item)
+        {
+            _problemItem = null;
+            _problem.Text = string.Empty;
+            _tips.SetToolTip(_problem, null);
+        }
 
         // Keeps the current line in view, with the one before it for context.
         _queue.TopIndex = Math.Max(0, index - 1);
@@ -322,6 +448,7 @@ internal sealed class UpdateAllForm : Form
                 : "Only the full source code has new commits: they are downloaded with Git.");
             _ignore.Enabled = true;
             _update.Enabled = item.Site is not null;
+            UpdateBackButton();
             return;
         }
 
@@ -333,22 +460,41 @@ internal sealed class UpdateAllForm : Form
             return;
         }
 
-        _files.SetMessage("Loading files…");
-
         Release release;
 
-        try
+        // Come back to: its files are known, and the site is not asked again.
+        if (item.Release is { } known)
         {
-            release = await ApiClient.GetReleaseAsync(item.Site, item.Repo, target, _cancel.Token);
+            release = known;
         }
-        catch (ApiException error)
+        else
         {
-            Fail(item, error.Message);
-            return;
-        }
-        catch (OperationCanceledException)
-        {
-            return;
+            _files.SetMessage("Loading files…");
+            UpdateBackButton();
+
+            try
+            {
+                release = await ApiClient.GetReleaseAsync(item.Site, item.Repo, target, _cancel.Token);
+            }
+            catch (ApiException error)
+            {
+                if (shown == _shown)
+                {
+                    Fail(item, error.Message);
+                }
+
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            // Back was clicked meanwhile: another repo is on screen.
+            if (shown != _shown)
+            {
+                return;
+            }
         }
 
         List<ReleaseFile> files = release.Offered(SourceSync.ShowSourceWanted(item.Repo, RepoRow.Settings));
@@ -360,21 +506,26 @@ internal sealed class UpdateAllForm : Form
         }
 
         _release = release;
-        _files.SetFiles(files, DownloadPaths.PreChecked(
-            files, release.ToVersion().DisplayTag, item.Repo.CurrentFiles, item.Repo.Current?.DisplayTag));
+        _files.SetFiles(
+            files,
+            item.Ticks ?? DownloadPaths.PreChecked(
+                files, release.ToVersion().DisplayTag, item.Repo.CurrentFiles, item.Repo.Current?.DisplayTag),
+            item.ShowAll);
 
         _ignore.Enabled = true;
         _update.Enabled = _files.CheckedFiles.Count > 0;
+        UpdateBackButton();
     }
 
     /// <summary>The item cannot be updated; only Ignore (moving on) is left.</summary>
     private void Fail(Item item, string error)
     {
-        item.Step = Step.Failed;
+        item.Step = UpdateStep.Failed;
         item.Problem = error;
         _files.SetMessage(error);
         ShowProblem(item, Theme.Error);
         _ignore.Enabled = true;
+        UpdateBackButton();
         _queue.Invalidate();
     }
 
@@ -394,17 +545,19 @@ internal sealed class UpdateAllForm : Form
             return;
         }
 
+        // What is downloaded, not every tick: one hidden by the filter box is not.
+        Remember(item, [.. chosen.Select(f => f.Name)]);
         Queue(item, _release, chosen);
         _files.ClearFilter();
-        await ShowItemAsync(_index + 1);
+        await MoveOnAsync();
     }
 
     /// <summary>Into the download queue, with what Update chose (nothing for the source code alone).</summary>
     private void Queue(Item item, Release? release, List<ReleaseFile> chosen)
     {
-        item.Release = release;
+        item.Release = release ?? item.Release;
         item.Chosen = chosen;
-        item.Step = Step.Waiting;
+        item.Step = UpdateStep.Waiting;
         _downloads.Add(item, _cancel.Token);
         ShowDownloadStatus();
     }
@@ -417,47 +570,60 @@ internal sealed class UpdateAllForm : Form
         }
 
         Item item = _items[_index];
+        Remember(item, _files.TickedNames);
 
         // Ignore often means this version is not wanted at all (the repo put
         // out something unrelated, or a broken build). Asked, then, whether to
-        // stay on the version on disk: pinned there, it is not offered as an
-        // update again; otherwise it is only skipped this time. Not for the
+        // stay on the version on disk: selected there, this release is not
+        // offered again, only a newer one, which asks again; otherwise it is only skipped this time. Not for the
         // source code alone: there is no version to stay on, nor for one whose
         // files were deleted from the disk, nor in Download All, as the user
         // asked: a repo never downloaded has no version to stay on.
         if (!_firstDownloads && !item.SourceOnly && !item.Repo.CurrentGone && item.Repo.Current is { } current)
         {
             DialogResult answer = DarkMessageBox.Show(this,
-                $"Stay on {current.DisplayTag} for \"{item.Repo.Name}\"?\n\n"
-                + "Yes: it becomes the Selected version, and newer versions are not offered as updates. "
-                + "Pick another version from the repository's right-click menu to change that.\n\n"
-                + "No: it is only skipped this time and stays ready to update.",
+                VersionState.StayQuestion(item.Repo, SourceSync.Wanted(item.Repo, RepoRow.FullSourceForAll)),
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
 
             if (answer == DialogResult.Yes)
             {
-                RepoStore.SetSelected(item.Repo.Id, current);
-                item.Step = Step.Kept;
                 AnyUpdated = true;
                 _files.ClearFilter();
-                await ShowItemAsync(_index + 1);
+
+                if (!item.Stay(current, _withSource))
+                {
+                    item.Step = UpdateStep.Kept;
+                    await MoveOnAsync();
+                }
+                else if (_auto.Takes(sourceOnly: true, item.Site is not null))
+                {
+                    Queue(item, null, []);
+                    await MoveOnAsync();
+                }
+                else
+                {
+                    // The same repo again, now for its source code alone.
+                    await ShowItemAsync(_index);
+                }
+
                 return;
             }
         }
 
-        if (item.Step != Step.Failed)
+        if (item.Step != UpdateStep.Failed)
         {
-            item.Step = Step.Ignored;
+            item.Step = item.Stayed ? UpdateStep.Kept : UpdateStep.Ignored;
         }
 
         _files.ClearFilter();
-        await ShowItemAsync(_index + 1);
+        await MoveOnAsync();
     }
 
     /// <summary>One repo's turn in the queue.</summary>
     private async Task DownloadAsync(Item item, CancellationToken cancel)
     {
-        item.Step = Step.Downloading;
+        item.Step = UpdateStep.Downloading;
+        item.Started = true;
         item.Progress = new DownloadProgress(0, 0);
         _downloading = item;
         FollowDownload();
@@ -524,7 +690,7 @@ internal sealed class UpdateAllForm : Form
                 }
             }
 
-            item.Step = Step.Updated;
+            item.Step = UpdateStep.Updated;
             AnyUpdated = true;
 
             if (problems.Count > 0)
@@ -535,7 +701,7 @@ internal sealed class UpdateAllForm : Form
         }
         catch (ApiException error)
         {
-            item.Step = Step.Failed;
+            item.Step = UpdateStep.Failed;
             item.Problem = error.Message;
             ShowProblem(item, Theme.Error);
         }
@@ -600,6 +766,9 @@ internal sealed class UpdateAllForm : Form
             return;
         }
 
+        // The repo before may have just started, and Back goes by that.
+        UpdateBackButton();
+
         int waiting = _downloads.Waiting;
         string more = waiting switch
         {
@@ -640,6 +809,7 @@ internal sealed class UpdateAllForm : Form
         }
 
         string text = $"{item.Repo.Name}: {item.Problem}";
+        _problemItem = item;
         _problem.Text = text;
         _problem.ForeColor = color;
         _tips.SetToolTip(_problem, text);
@@ -671,10 +841,10 @@ internal sealed class UpdateAllForm : Form
         // Nothing downloads any more: nothing to follow.
         _follow.Visible = false;
 
-        int updated = _items.Count(i => i.Step == Step.Updated);
-        int ignored = _items.Count(i => i.Step == Step.Ignored);
-        int kept = _items.Count(i => i.Step == Step.Kept);
-        List<Item> failed = [.. _items.Where(i => i.Step == Step.Failed)];
+        int updated = _items.Count(i => i.Step == UpdateStep.Updated);
+        int ignored = _items.Count(i => i.Step == UpdateStep.Ignored);
+        int kept = _items.Count(i => i.Step == UpdateStep.Kept);
+        List<Item> failed = [.. _items.Where(i => i.Step == UpdateStep.Failed)];
 
         _title.Text = $"Done: {updated} {Done}, " + (kept > 0 ? $"{kept} kept on their version, " : string.Empty)
                     + $"{ignored} ignored, {failed.Count} failed.";
@@ -725,15 +895,15 @@ internal sealed class UpdateAllForm : Form
 
         (string text, Color color) = item.Step switch
         {
-            Step.Choosing => (item.SourceOnly ? "Ready" : "Choose files", Theme.Text),
-            Step.Waiting => ("Waiting", Theme.Text),
-            Step.Downloading => ((item.Progress?.Source == true ? "Source code " : "Downloading ") + Amount(item.Progress), Theme.AccentHover),
+            UpdateStep.Choosing => (item.SourceOnly ? "Ready" : "Choose files", Theme.Text),
+            UpdateStep.Waiting => ("Waiting", Theme.Text),
+            UpdateStep.Downloading => ((item.Progress?.Source == true ? "Source code " : "Downloading ") + Amount(item.Progress), Theme.AccentHover),
             // Old files that could not be deleted: the line's tooltip says which.
-            Step.Updated when item.Problem.Length > 0 => (Capitalized(Done), Theme.Amber),
-            Step.Updated => (Capitalized(Done), Theme.Success),
-            Step.Ignored => ("Ignored", Theme.DimText),
-            Step.Kept => ("Kept current", Theme.DimText),
-            Step.Failed => ("Failed", Theme.Error),
+            UpdateStep.Updated when item.Problem.Length > 0 => (Capitalized(Done), Theme.Amber),
+            UpdateStep.Updated => (Capitalized(Done), Theme.Success),
+            UpdateStep.Ignored => ("Ignored", Theme.DimText),
+            UpdateStep.Kept => ("Kept current", Theme.DimText),
+            UpdateStep.Failed => ("Failed", Theme.Error),
             _ => ("Pending", Theme.DimText)
         };
 

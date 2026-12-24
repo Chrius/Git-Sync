@@ -194,7 +194,7 @@ internal static partial class SourceSync
 
     /// <summary>
     /// One repository of <see cref="UpdateAllList"/>: what its row's button
-    /// updates. "Updates on Top" goes by it too, so the repositories it puts
+    /// updates. "Updates on top" goes by it too, so the repositories it puts
     /// first are the ones with something to update — a version only source
     /// code, covered by an up-to-date clone, has nothing (user's report).
     /// </summary>
@@ -204,7 +204,7 @@ internal static partial class SourceSync
     /// <summary>
     /// Something of the repository is downloaded: its release, or its clone
     /// when no release files are to come — its releases not downloaded, or
-    /// covered by the full source code. "Not Downloaded on Top" goes by it:
+    /// covered by the full source code. "Not Downloaded on top" goes by it:
     /// a repository with no releases, cloned, was put first for its release
     /// never downloaded, with nothing left to download (user's report).
     /// </summary>

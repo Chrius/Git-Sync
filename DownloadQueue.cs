@@ -67,6 +67,32 @@ internal sealed class DownloadQueue<T>(Func<T, CancellationToken, Task> run)
     }
 
     /// <summary>
+    /// Takes back a job that has not started (Update All's Back). False when
+    /// its turn has come: it is running or done, and stays so.
+    /// </summary>
+    internal bool Remove(T job)
+    {
+        lock (_gate)
+        {
+            List<T> left = [.. _waiting];
+
+            if (!left.Remove(job))
+            {
+                return false;
+            }
+
+            _waiting.Clear();
+
+            foreach (T waiting in left)
+            {
+                _waiting.Enqueue(waiting);
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
     /// async void on purpose: nothing awaits the queue, and a Task nobody
     /// awaits would swallow an unexpected exception and leave the queue
     /// marked as running forever. This way it reaches the window's thread,

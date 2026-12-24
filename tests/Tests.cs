@@ -28,61 +28,86 @@ internal static class Tests
 
         PrepareCleanDatabase();
 
-        TestAddressParsing();
-        TestDroppedLinks();
-        TestFolderSuggestion();
-        TestSafeNames();
-        TestDownloadFolder();
-        TestFilesToDelete();
-        TestCommit();
-        TestFileKeys();
-        TestGitHubParsing();
-        TestGitLabParsing();
-        TestGiteaParsing();
-        TestLinkedFiles();
-        TestPickLatest();
-        TestSourceHead();
-        TestApiUrls();
-        TestTokenHosts();
-        TestVersionState();
-        TestDatabaseSeed();
-        TestFileFilters();
-        TestFilters();
-        TestRepoStore();
-        TestKeepPrevious();
-        TestFolderMove();
-        TestTreeFolderMove();
-        TestOldFolder();
-        TestVersionHistory();
-        TestDownloadSequence();
-        TestBulkDownload();
-        TestRepoRemoval();
-        TestFullSource();
-        TestRemovalWithSource();
-        TestFileCheckClones();
-        TestLongPathClone();
-        TestShallowSubmodules();
-        TestGoneSubmoduleCommit();
-        TestUnfitNames();
-        TestLeftOutClone();
-        TestLeftOutSubmodule();
-        TestRewrittenHistory();
-        TestDownloadQueue();
-        TestAutoSourceUpdates();
-        TestFileCheck();
-        TestGoneFiles();
-        TestDownloadRoot();
-        TestRepoFolders();
-        TestTakenFolders();
-        TestSorting();
-        TestListWindow();
-        TestSearch();
-        TestRateLimits();
-        TestSiteDetection();
-        TestConnector();
-        TestAutoCheck();
-        TestAppUpdate();
-        TestDataTransfer();
+        Action[] tests =
+        [
+            TestAddressParsing,
+            TestDroppedLinks,
+            TestFolderSuggestion,
+            TestSafeNames,
+            TestDownloadFolder,
+            TestFilesToDelete,
+            TestCommit,
+            TestFileKeys,
+            TestGitHubParsing,
+            TestGitLabParsing,
+            TestGiteaParsing,
+            TestLinkedFiles,
+            TestPickLatest,
+            TestSourceHead,
+            TestApiUrls,
+            TestTokenHosts,
+            TestVersionState,
+            TestDatabaseSeed,
+            TestFileFilters,
+            // Together: the second uses the folders the first leaves.
+            () =>
+            {
+                TestFilters();
+                TestRepoStore();
+            },
+            TestStayOnVersion,
+            TestKeepPrevious,
+            TestFolderMove,
+            TestTreeFolderMove,
+            TestOldFolder,
+            TestVersionHistory,
+            TestDownloadSequence,
+            TestBulkDownload,
+            TestRepoRemoval,
+            TestFullSource,
+            TestRemovalWithSource,
+            TestFileCheckClones,
+            TestLongPathClone,
+            TestShallowSubmodules,
+            TestGoneSubmoduleCommit,
+            TestUnfitNames,
+            TestLeftOutClone,
+            TestLeftOutSubmodule,
+            TestRewrittenHistory,
+            TestDownloadQueue,
+            TestAutoSourceUpdates,
+            TestUpdateWalk,
+            TestFileCheck,
+            TestGoneFiles,
+            TestDownloadRoot,
+            TestRepoFolders,
+            TestTakenFolders,
+            TestSorting,
+            TestListWindow,
+            TestSearch,
+            TestRateLimits,
+            TestSiteDetection,
+            TestConnector,
+            TestAutoCheck,
+            TestAppUpdate,
+            TestDataTransfer
+        ];
+
+        // "--part 2/4": every fourth test from the second, so that copies of
+        // this folder can run the whole bench side by side. Each copy has its
+        // own database, and needs a temporary folder of its own (TEMP).
+        int part = 1, parts = 1;
+
+        if (Array.IndexOf(args, "--part") is var at and >= 0)
+        {
+            string[] of = args[at + 1].Split('/');
+            (part, parts) = (int.Parse(of[0], CultureInfo.InvariantCulture), int.Parse(of[1], CultureInfo.InvariantCulture));
+        }
+
+        foreach (Action test in tests.Where((_, i) => i % parts == part - 1))
+        {
+            test();
+        }
 
         if (args.Contains("--online"))
         {
@@ -880,9 +905,11 @@ internal static class Tests
         Check("pin is the target", "v1.3", VersionState.Target(repo)?.Tag);
 
         repo.Current = v13;
-        Check("pin downloaded, newer Latest ignored", RepoStatus.UpToDate, VersionState.StatusOf(repo));
+        repo.StayedOver = v14;
+        Check("pin downloaded, the newer Latest turned down with it: not offered", RepoStatus.UpToDate, VersionState.StatusOf(repo));
 
         repo.Selected = null;
+        repo.StayedOver = null;
         Check("pin cleared -> follows Latest again", RepoStatus.Update, VersionState.StatusOf(repo));
 
         repo.Current = new VersionRef("v1.4", null, VersionKind.ReleaseSource);
@@ -1419,6 +1446,137 @@ internal static class Tests
         Check("... remembered when unticked", false, PreferenceStore.FollowDownload());
         PreferenceStore.SetFollowDownload(true);
         Check("... and when ticked again", true, PreferenceStore.FollowDownload());
+    }
+
+    /// <summary>The user's example: on 1.10, each newer release is offered until it is turned down, source code always.</summary>
+    private static void TestStayOnVersion()
+    {
+        Section("Staying on a version");
+
+        static VersionRef V(string tag, int day) => new(tag, new DateTimeOffset(2026, 11, day, 0, 0, 0, TimeSpan.Zero), VersionKind.Release);
+        VersionRef v110 = V("1.10", 1), v111 = V("1.11", 2), v112 = V("1.12", 3), v113 = V("1.13", 4);
+        DateTimeOffset now = V("now", 20).Date!.Value;
+        Site github = SiteStore.List().First(s => s.Host == "github.com");
+        var made = new Repo { Name = "Staying", SiteId = github.Id, Path = "stay/app", Folder = "StayTest" };
+        long id = RepoStore.Save(made);
+        string folder = DownloadPaths.RepoFolder(made, []);
+        Repo Now() => RepoStore.Get(id)!;
+        string Offer() => VersionState.StatusOf(Now()) is RepoStatus.UpToDate ? "nothing" : $"{VersionState.StatusOf(Now())} {VersionState.Target(Now())?.Tag}";
+        void Released(VersionRef version) => RepoStore.SetLatest(id, version, now);
+
+        RepoStore.SetCurrent(id, v110, [DownloadPaths.ToRelative(Touch(Path.Combine(folder, "app (1.10).zip")))]);
+        Released(v111);
+        Check("on 1.10, 1.11 is out: offered", "Update 1.11", Offer());
+        Check("the question names both", true, VersionState.StayQuestion(Now(), withSource: false) is var first
+            && first.StartsWith("Stay on 1.10 for \"Staying\"?", StringComparison.Ordinal) && first.Contains("1.11 is not offered again", StringComparison.Ordinal)
+            && !first.Contains("source code", StringComparison.Ordinal));
+
+        RepoStore.SetSelected(id, v110);
+        Check("stay on 1.10: 1.11 not offered again", "nothing", Offer());
+        Released(v111);
+        Check("... nor after another refresh", "nothing", Offer());
+
+        Released(v112);
+        Check("1.12 comes out: offered", "Update 1.12", Offer());
+        Check("... in Update All too", 1, SourceSync.UpdateAllList([Now()], new DownloadSettings(true, false, false)).Count);
+        Check("... the question now asks whether to still stay", true, VersionState.StayQuestion(Now(), withSource: true) is var second
+            && second.StartsWith("Still stay on 1.10, the Selected version of \"Staying\"?", StringComparison.Ordinal)
+            && second.Contains("1.12 is not offered again", StringComparison.Ordinal) && second.Contains("New source code is still offered", StringComparison.Ordinal));
+
+        Repo before = Now();
+        RepoStore.SetSelected(id, v110);
+        Check("still stay: 1.12 not offered again", "nothing", Offer());
+        RepoStore.RestoreSelected(id, before.Selected, before.StayedOver);
+        Check("... undone with Back: offered again", "Update 1.12", Offer());
+        RepoStore.SetSelected(id, v110);
+        Released(v111);
+        Check("1.12 removed from the site, 1.11 the newest again: not offered", "nothing", Offer());
+
+        // The source code goes its own way.
+        Repo withSource = Now();
+        withSource.FullSource = true;
+        withSource.Source = new SourceState("aaa1", null, "main");
+        withSource.SourceLatest = "bbb2";
+        var settings = new DownloadSettings(true, false, false);
+        Check("staying, with new source code: that is offered, the release not", "False|True|True",
+            $"{SourceSync.ReleaseDue(withSource, settings)}|{SourceSync.Pending(withSource, everyRepo: false)}|{SourceSync.HasUpdate(withSource, settings)}");
+
+        // The Selected version itself first: not on disk yet, or deleted.
+        Released(v113);
+        Repo deleted = Now();
+        deleted.CurrentGone = true;
+        Check("its files deleted: the Selected version again, not the newer one", "Redownload 1.10",
+            $"{VersionState.StatusOf(deleted)} {VersionState.Target(deleted)?.Tag}");
+        Repo other = Now();
+        other.Current = v111;
+        Check("another version selected and not downloaded yet: that one first", "Update 1.10", $"{VersionState.StatusOf(other)} {VersionState.Target(other)?.Tag}");
+
+        // Taken after all: the repo follows Latest again, and the old version is not offered back.
+        Check("1.13 comes out: offered", "Update 1.13", Offer());
+        string zip = Path.Combine(folder, "app (1.13).zip");
+        Downloader.Finish(Now(), folder, [(Touch(zip + ".part", "new"), zip)], v113, redownload: false);
+        Check("taken: on it, nothing selected, nothing offered", "1.13|||nothing", $"{Now().Current?.Tag}|{Now().Selected?.Tag}|{Now().StayedOver?.Tag}|{Offer()}");
+
+        // The version on disk downloaded again changes nothing of the choice.
+        RepoStore.SetSelected(id, v113);
+        Downloader.Finish(Now(), folder, [(Touch(zip + ".part", "again"), zip)], v113, redownload: true);
+        Check("redownloaded: still selected", "1.13", Now().Selected?.Tag);
+
+        // No release known when it was chosen (only pre-releases, ignored): the first one is news.
+        RepoStore.RestoreSelected(id, v110, null);
+        RepoStore.SetCurrent(id, v110, []);
+        Check("none known when chosen: the first release is offered", "Update 1.13", Offer());
+
+        // A database from before: the Latest known then counts as turned down.
+        using (SqliteConnection connection = Database.Open())
+        {
+            using SqliteCommand drop = connection.CreateCommand();
+            drop.CommandText = "ALTER TABLE Repos DROP COLUMN StayedTag";
+            drop.ExecuteNonQuery();
+        }
+
+        Database.Prepare();
+        Check("selected before this existed: nothing offered at once", "1.13|nothing", $"{Now().StayedOver?.Tag}|{Offer()}");
+        Released(V("1.14", 5));
+        Check("... the next release is", "Update 1.14", Offer());
+
+        RepoStore.Delete(id);
+        Directory.Delete(folder, recursive: true);
+    }
+
+    private sealed record Stop(UpdateStep Step, bool Auto = false, bool Started = false) : IUpdateItem;
+
+    /// <summary>Back in Update All and Download All: which repository it returns to, and what comes after it.</summary>
+    private static void TestUpdateWalk()
+    {
+        Section("Going back in Update All");
+
+        // The last one is on screen; the ones before it as said.
+        static int Back(params Stop[] before) => UpdateWalk.Previous([.. before, new Stop(UpdateStep.Choosing), new Stop(UpdateStep.Pending)], before.Length);
+
+        var waiting = new Stop(UpdateStep.Waiting);
+        var downloading = new Stop(UpdateStep.Downloading, Started: true);
+        var updated = new Stop(UpdateStep.Updated, Started: true);
+        var auto = new Stop(UpdateStep.Waiting, Auto: true);
+
+        Check("on the first repository: nowhere to go back to", -1, Back());
+        Check("the one before still waits: back to it", 1, Back(updated, waiting));
+        Check("... downloading: no", -1, Back(downloading));
+        Check("... downloaded: no, not even to one before it", -1, Back(new Stop(UpdateStep.Ignored), updated));
+        Check("... ignored, or kept on its version: yes", "0|0", $"{Back(new Stop(UpdateStep.Ignored))}|{Back(new Stop(UpdateStep.Kept))}");
+        Check("... its download started and failed: no", -1, Back(new Stop(UpdateStep.Failed, Started: true)));
+        Check("... its files could not even be loaded: yes, nothing started", 0, Back(new Stop(UpdateStep.Failed)));
+        Check("source code taken automatically in between: passed over", 0, Back(waiting, auto, auto));
+        Check("... and the one stopped at already downloading: no", -1, Back(downloading, auto));
+        Check("every repository gone through: no", -1, UpdateWalk.Previous([waiting, waiting], 2));
+        Check("the window just opened: no", -1, UpdateWalk.Previous([new Stop(UpdateStep.Pending)], -1));
+
+        // Moving on after going back.
+        Check("the window opens on the first", 0, UpdateWalk.Next([new Stop(UpdateStep.Pending)], -1));
+        Check("after Back: the one left comes next again", 1, UpdateWalk.Next([waiting, new Stop(UpdateStep.Pending)], 0));
+        Check("... past the ones taken automatically, still waiting or done", 3,
+            UpdateWalk.Next([waiting, auto, new Stop(UpdateStep.Updated, Auto: true, Started: true), new Stop(UpdateStep.Pending)], 0));
+        Check("... none left: past the end", 2, UpdateWalk.Next([waiting, auto], 0));
     }
 
     private static void TestGoneFiles()
@@ -3052,7 +3210,7 @@ internal static class Tests
         Repo upToDate = Make(v1, v1, null, null, own: false);
         upToDate.Name = "Alpha";
         gone.Name = "Zed";
-        Check("... and with the updates in Updates on Top", "Zed|Alpha",
+        Check("... and with the updates in Updates on top", "Zed|Alpha",
             string.Join("|", RepoSorting.Sort([upToDate, gone], RepoOrder.UpdatesFirst, S()).Select(r => r.Name)));
 
         // A version that is only source code, covered by an up-to-date clone (full source code on, "Show source
@@ -3072,10 +3230,10 @@ internal static class Tests
         notCloned.Name = "Never";
         List<Repo> covered = [upToDate, cloned, oldGone, clonedBehind, notCloned];
         string Sorted(RepoOrder order, DownloadSettings settings) => string.Join("|", RepoSorting.Sort(covered, order, settings).Select(r => r.Name));
-        Check("covered by the clone: Updates on Top puts first only the clone behind", "Behind|Alpha|Cloned|Deleted|Never",
+        Check("covered by the clone: Updates on top puts first only the clone behind", "Behind|Alpha|Cloned|Deleted|Never",
             Sorted(RepoOrder.UpdatesFirst, S(every: false, show: false)));
         Check("... as Update All lists", "Behind", string.Join("|", SourceSync.UpdateAllList(covered, S(every: false, show: false)).Select(r => r.Name)));
-        Check("... Not Downloaded on Top only the one never cloned", "Never|Alpha|Behind|Cloned|Deleted",
+        Check("... Not Downloaded on top only the one never cloned", "Never|Alpha|Behind|Cloned|Deleted",
             Sorted(RepoOrder.NotDownloadedFirst, S(every: false, show: false)));
         Check("... the rows agree: no button but for those two", "Behind|Never",
             string.Join("|", covered.Where(r => SourceSync.ReleaseDue(r, S(every: false, show: false)) || SourceSync.Pending(r, everyRepo: false)).Select(r => r.Name)
@@ -4668,7 +4826,7 @@ internal static class Tests
         Check("pinned to another version counts as update", "Charlie#5,delta#1,echo#3",
             string.Join(",", RepoSorting.Sort(repos, RepoOrder.UpdatesFirst).Take(3).Select(r => $"{r.Name}#{r.Id}")));
 
-        // Selected on Top: delta is pinned below Latest, foxtrot pinned with no
+        // Selected on top: delta is pinned below Latest, foxtrot pinned with no
         // Latest known yet; echo's pin is Latest itself, which changes nothing.
         repos[2].Selected = v2;
         repos[5].Selected = v1;
@@ -4687,7 +4845,7 @@ internal static class Tests
         repos[2].Selected = null;
         repos[5].Selected = null;
 
-        // Ignored on Top: echo is ignored on refresh, Charlie ignores its source
+        // Ignored on top: echo is ignored on refresh, Charlie ignores its source
         // code, Bravo both. Ignoring the source counts only while every
         // repository's source code is downloaded: otherwise its box is hidden.
         repos[2].IgnoreOnRefresh = true;
@@ -4710,7 +4868,7 @@ internal static class Tests
                 RepoOrder.IgnoredFirst).Select(r => r.Name)));
         Check("ignored on top: saved and read back", RepoOrder.IgnoredFirst, RepoSorting.Parse(RepoOrder.IgnoredFirst.ToString()));
 
-        // Favorites on Top: echo and alpha#7 ticked Favorite.
+        // Favorites on top: echo and alpha#7 ticked Favorite.
         repos[2].Favorite = true;
         repos[6].Favorite = true;
         Check("favorites on top, by name, then the rest by name",
@@ -4724,6 +4882,30 @@ internal static class Tests
         repos[4].IgnoreSource = false;
         repos[1].IgnoreOnRefresh = false;
         repos[1].IgnoreSource = false;
+
+        // Errors on top: the red X. echo's check failed, and so did Charlie's source code. alpha#4's failed too, but
+        // it is ignored on refresh (a grey X); Bravo's source code failed, but it no longer downloads it (no X).
+        repos[2].Error = "Not found";
+        repos[4].SourceError = "fatal: unable to access";
+        repos[4].FullSource = true;
+        repos[3].Error = "Not found";
+        repos[3].IgnoreOnRefresh = true;
+        repos[1].SourceError = "fatal: unable to access";
+        Check("errors on top: the red X first, by name, then the rest by name",
+            "Charlie#5,echo#3,alpha#4,alpha#7,Bravo#2,delta#1,foxtrot#6",
+            Names(RepoSorting.Sort(repos, RepoOrder.ErrorsFirst)));
+        Check("... with every repository's source on, Bravo's counts too",
+            "Bravo#2,Charlie#5,echo#3,alpha#4,alpha#7,delta#1,foxtrot#6",
+            Names(RepoSorting.Sort(repos, RepoOrder.ErrorsFirst, new DownloadSettings(Releases: true, ShowSource: false, FullSource: true))));
+        Check("errors on top: saved and read back", RepoOrder.ErrorsFirst, RepoSorting.Parse(RepoOrder.ErrorsFirst.ToString()));
+
+        foreach (Repo repo in repos)
+        {
+            repo.Error = string.Empty;
+            repo.SourceError = string.Empty;
+            repo.FullSource = false;
+            repo.IgnoreOnRefresh = false;
+        }
 
         // ----- leading articles -----
 
@@ -5266,6 +5448,28 @@ internal static class Tests
         queue.Add("E", cancel.Token);
         Require("added after draining: runs again", await Until(() => drained == 2));
         Check("the late one ran", true, Log().EndsWith("start E|end E", StringComparison.Ordinal));
+
+        // Back in Update All: a waiting one is taken out, and added again after another choice.
+        lock (log)
+        {
+            log.Clear();
+        }
+
+        var back = new DownloadQueue<string>(Job);
+        int backDrained = 0;
+        back.Drained += (_, _) => Interlocked.Increment(ref backDrained);
+        back.Add("H", cancel.Token);
+        back.Add("I", cancel.Token);
+        back.Add("J", cancel.Token);
+        Check("taken back: one waiting, yes; the one running, no; one never added, no", "True|False|False",
+            $"{back.Remove("I")}|{back.Remove("H")}|{back.Remove("Z")}");
+        Check("... it no longer waits", 1, back.Waiting);
+        back.Add("I", cancel.Token);
+        Gate("H").SetResult();
+        Gate("I").SetResult();
+        Gate("J").SetResult();
+        Require("... the rest and the one added again run", await Until(() => Volatile.Read(ref backDrained) == 1));
+        Check("... it once, in its new place", "start H|end H|start J|end J|start I|end I", Log());
 
         // Closing the window: the running job stops, the waiting ones never start.
         lock (log)

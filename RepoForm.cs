@@ -175,7 +175,7 @@ internal sealed class RepoForm : Form
             "Download this repository into a folder of your choice, anywhere, instead of its place in the download folder.");
         _filter = AddList("Filter", 246, 4);
 
-        // A star after its name in the list, and first with "Favorites on Top".
+        // A star after its name in the list, and first with "Favorites on top".
         _favorite = new CheckBox
         {
             Text = "Favorite",
@@ -184,7 +184,7 @@ internal sealed class RepoForm : Form
             TabIndex = 5
         };
         _tips.SetToolTip(_favorite,
-            "Marks this repository with a star in the list. Sort by > Favorites on Top puts favorites first.");
+            "Marks this repository with a star in the list. Sort by > Favorites on top puts favorites first.");
         Controls.Add(_favorite);
 
         // What a download brings: release files, their source archives, the

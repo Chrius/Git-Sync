@@ -32,7 +32,14 @@ internal enum RepoOrder
     /// setting downloads every repository's source code: without it the box
     /// is hidden and changes nothing — the grey X goes by the same rule.
     /// </summary>
-    IgnoredFirst
+    IgnoredFirst,
+
+    /// <summary>
+    /// Repos with the red X first, then by name: the last check of their
+    /// releases, or the last check or download of their source code, failed
+    /// (<see cref="RowMark.Of"/>, so the order and the X never disagree).
+    /// </summary>
+    ErrorsFirst
 }
 
 internal static class RepoSorting
@@ -95,6 +102,7 @@ internal static class RepoSorting
         RepoOrder.SelectedFirst => repo.Selected is { } selected
             && (repo.Latest is not { } latest || !VersionState.SameVersion(selected, latest)),
         RepoOrder.IgnoredFirst => repo.IgnoreOnRefresh || RowMark.SourceIgnored(repo, settings.FullSource),
+        RepoOrder.ErrorsFirst => RowMark.Of(repo, settings.FullSource) == MarkKind.Failed,
         _ => false
     };
 

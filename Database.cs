@@ -131,8 +131,25 @@ internal static class Database
         // Current's files all deleted from the disk, as Refresh last found.
         EnsureColumn(connection, "Repos", "CurrentGone", "INTEGER NOT NULL DEFAULT 0");
 
-        // "Favorite" (Edit): a star beside the name, and "Favorites on Top".
+        // "Favorite" (Edit): a star beside the name, and "Favorites on top".
         EnsureColumn(connection, "Repos", "Favorite", "INTEGER NOT NULL DEFAULT 0");
+
+        // The newest release when the Selected version was chosen: only a
+        // newer one is offered. Versions selected before this existed start
+        // from the Latest known now, or every one of them would be offered an
+        // update already turned down. The tag last: it says the three are there.
+        EnsureColumn(connection, "Repos", "StayedDate", "TEXT NULL");
+        EnsureColumn(connection, "Repos", "StayedKind", "INTEGER NOT NULL DEFAULT 0");
+
+        if (EnsureColumn(connection, "Repos", "StayedTag", "TEXT NULL"))
+        {
+            using SqliteCommand start = connection.CreateCommand();
+            start.CommandText = """
+                UPDATE Repos SET StayedTag = LatestTag, StayedDate = LatestDate, StayedKind = LatestKind
+                 WHERE SelectedTag IS NOT NULL
+                """;
+            start.ExecuteNonQuery();
+        }
 
         EnsureSites(connection);
     }
@@ -161,7 +178,8 @@ internal static class Database
     /// in a later version has to be added here, or the database of whoever used
     /// the previous version breaks on the first query.
     /// </summary>
-    internal static void EnsureColumn(SqliteConnection connection, string table, string column, string definition)
+    /// <returns>True when it was missing, and has just been added.</returns>
+    internal static bool EnsureColumn(SqliteConnection connection, string table, string column, string definition)
     {
         using (SqliteCommand query = connection.CreateCommand())
         {
@@ -170,13 +188,14 @@ internal static class Database
 
             if (Convert.ToInt32(query.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture) > 0)
             {
-                return;
+                return false;
             }
         }
 
         using SqliteCommand alter = connection.CreateCommand();
         alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition}";
         alter.ExecuteNonQuery();
+        return true;
     }
 
     // ---------- value conversion shared by the stores ----------

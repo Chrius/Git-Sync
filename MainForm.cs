@@ -40,11 +40,12 @@ internal sealed class MainForm : Form
         (RepoOrder.Name, "Name"),
         // Second, right after Name, as the user asked; saved by name, so the
         // order chosen before stays chosen.
-        (RepoOrder.FavoritesFirst, "Favorites on Top"),
-        (RepoOrder.NotDownloadedFirst, "Not Downloaded on Top"),
-        (RepoOrder.UpdatesFirst, "Updates on Top"),
-        (RepoOrder.SelectedFirst, "Selected on Top"),
-        (RepoOrder.IgnoredFirst, "Ignored on Top")
+        (RepoOrder.FavoritesFirst, "Favorites on top"),
+        (RepoOrder.NotDownloadedFirst, "Not Downloaded on top"),
+        (RepoOrder.UpdatesFirst, "Updates on top"),
+        (RepoOrder.SelectedFirst, "Selected on top"),
+        (RepoOrder.IgnoredFirst, "Ignored on top"),
+        (RepoOrder.ErrorsFirst, "Errors on top")
     ];
 
     private RepoOrder _order = RepoOrder.Name;

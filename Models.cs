@@ -107,7 +107,7 @@ internal sealed class Repo
 
     /// <summary>
     /// "Favorite" (Edit), off until ticked: a star after the name in the list,
-    /// and first with "Favorites on Top".
+    /// and first with "Favorites on top".
     /// </summary>
     public bool Favorite { get; set; }
 
@@ -149,6 +149,14 @@ internal sealed class Repo
 
     /// <summary>Version pinned by the user on right-click. Null means "follow Latest".</summary>
     public VersionRef? Selected { get; set; }
+
+    /// <summary>
+    /// The newest release when <see cref="Selected"/> was chosen, or when the
+    /// user last answered to stay on it: that one is not offered again, a
+    /// newer one is (<see cref="VersionState.OffersNewer"/>). Null with no
+    /// Selected version, or when no release was known then.
+    /// </summary>
+    public VersionRef? StayedOver { get; set; }
 
     /// <summary>Paths, relative to the exe, of the files saved for Current.</summary>
     public List<string> CurrentFiles { get; set; } = [];

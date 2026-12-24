@@ -187,11 +187,12 @@ internal sealed class FileChecklist : UserControl
     /// </summary>
     internal void ClearFilter() => _search?.Clear();
 
-    internal void SetFiles(IReadOnlyList<ReleaseFile> files, ISet<string> preChecked)
+    /// <param name="showAll">With Show All Files on, as when the user left it (Update All's Back).</param>
+    internal void SetFiles(IReadOnlyList<ReleaseFile> files, ISet<string> preChecked, bool showAll = false)
     {
         _files = files;
         _filters = FileFilters.Saved();
-        _showingAll = false;
+        _showingAll = showAll;
         _showingMessage = false;
         _ticked.Clear();
 
@@ -277,6 +278,12 @@ internal sealed class FileChecklist : UserControl
         _all.Enabled = enabled;
         _none.Enabled = enabled;
     }
+
+    /// <summary>Show All Files is on.</summary>
+    internal bool ShowingAll => _showingAll;
+
+    /// <summary>Every ticked file's name, shown now or not: what to tick again when the user comes back to this list.</summary>
+    internal HashSet<string> TickedNames => [.. _ticked.Select(f => f.Name)];
 
     /// <summary>The ticked files among those shown: a file left out by the ignored files is not downloaded.</summary>
     internal List<ReleaseFile> CheckedFiles =>

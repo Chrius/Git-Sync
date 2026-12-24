@@ -14,12 +14,12 @@ folders of your own, and downloads the releases you pick.
 - **Search.** The box above the list (**Ctrl+F**) narrows it to the repositories whose name
   or `owner/repo` has every word typed, inside the selected folder, or everywhere under *All*.
 - **Favorites.** Tick *Favorite* in a repository's Edit window: a star follows its name in the
-  list, and **Sort by** → *Favorites on Top* lists the favorites first.
+  list, and **Sort by** → *Favorites on top* lists the favorites first.
 - **Latest / Current at a glance.** Refresh checks every repository (or only the selected
   folder) and shows the newest version next to the one you have; while it checks, the button
   turns into **Stop**. Right-click → *Refresh* checks one repository the same way. Source code is marked **SOURCE**: a release with no files of its own, a
   repository with no releases, or the full source code below. A repository that could not be
-  checked shows a red ✕ with the reason.
+  checked shows a red ✕ with the reason; **Sort by** → *Errors on top* lists those first.
 - **Download and Update.** You see a release's files before anything is downloaded and pick
   which ones; the next update pre-selects the same files. **Update All** walks through every
   repository with a newer version, one at a time. When nothing has an update, the same button
@@ -27,9 +27,10 @@ folders of your own, and downloads the releases you pick.
   window, with Download in place of Update, where Ignore simply skips one. With *Accept source
   code updates automatically* ticked in Update All (it stays ticked), once you click Update,
   the repositories whose only update is their source code are updated without stopping;
-  releases still wait for you to pick their files. Once every repository has been gone through,
-  *Follow the current download* (top right, remembered) keeps the one downloading lit and in
-  view in the list while the rest download. When the files of the version you have are all
+  releases still wait for you to pick their files. **Back** returns to the repository before, as
+  you left it, to pick other files while its download has not started. Once every repository
+  has been gone through, *Follow the current download* (top right, remembered) keeps the one
+  downloading lit and in view in the list. When the files of the version you have are all
   deleted from the disk, Refresh notices: the row offers Download again, and Update All lists
   it, marked *(deleted)*.
 - **Redownload.** Right-click → *Redownload* lists the files of the version you have again,
@@ -95,8 +96,10 @@ folders of your own, and downloads the releases you pick.
   versions as you like and they are downloaded in one go. The newest goes in the repository's
   folder, the others with the previous versions (in `Old`, with that setting), and past the
   number of versions to keep, the oldest picks are skipped. The pinned version stays as it was.
-- **Pin a version.** Right-click → *Versions* lists every release on the site; pick an older
-  one to stay on it.
+- **Stay on a version.** Right-click → *Versions* lists every release on the site; pick an older
+  one to stay on it. The releases already out are not offered again, but a newer one is:
+  Ignore it in Update All and Git-Sync asks whether to still stay. New source code is always
+  offered.
 - **Delete, one or many.** Right-click → *Delete* removes a repository from the list, and
   *Bulk Delete* lists the repositories shown to tick several at once. Deleting a folder in
   Settings → Filters takes the repositories inside it along, once you confirm. Each time,

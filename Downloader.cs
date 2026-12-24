@@ -112,10 +112,15 @@ internal static class Downloader
     {
         List<string> saved = [.. pending.Select(p => DownloadPaths.ToRelative(p.Final))];
 
+        // A newer release taken over the Selected version: the repo follows
+        // Latest again. Still selected, the old one would be offered back.
+        bool leavesSelected = !redownload && VersionState.OffersNewer(repo) && VersionState.SameVersion(version, repo.Latest!);
+
         if (!repo.KeepPrevious || redownload)
         {
             List<string> replaced = Commit(pending, repo.CurrentFiles, KeepAs(repo, redownload), folder).Warnings;
             RepoStore.SetCurrent(repo.Id, version, saved);
+            Unselect();
             return replaced;
         }
 
@@ -142,7 +147,16 @@ internal static class Downloader
 
         keep = DeleteVersions(delete, keep, saved, warnings, folder);
         RepoStore.SetCurrent(repo.Id, version, saved, keep);
+        Unselect();
         return warnings;
+
+        void Unselect()
+        {
+            if (leavesSelected)
+            {
+                RepoStore.SetSelected(repo.Id, null);
+            }
+        }
     }
 
     /// <summary>
